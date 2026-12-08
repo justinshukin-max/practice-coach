@@ -580,7 +580,7 @@ class $modify(CoachPlayLayer, PlayLayer) {
                     // you're really here, with every trigger in its real state: checkpoint, the same way
                     // GD's checkpoint button does it
                     this->removeAllCheckpoints();
-                    this->queueCheckpoint();
+                    m_tryPlaceCheckpoint = true; // what GD's checkpoint button does (PlayLayer::queueCheckpoint)
                     f->waitingCheckpoint = true;
                 }
             }
