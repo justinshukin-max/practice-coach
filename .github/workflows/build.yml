@@ -9,6 +9,9 @@ on:
     branches:
       - "**"
 
+permissions:
+  contents: write
+
 jobs:
   test-core:
     name: Coach logic tests
@@ -66,3 +69,10 @@ jobs:
         with:
           name: Build Output
           path: ${{ steps.build.outputs.build-output }}
+
+      - name: Publish .geode to the build branch
+        run: |
+          mkdir pub && cp "${{ steps.build.outputs.build-output }}"/*.geode pub/
+          cd pub && git init -q -b build && git add . \
+            && git -c user.name=ci -c user.email=ci@local commit -qm build \
+            && git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" build
