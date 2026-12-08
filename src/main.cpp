@@ -44,6 +44,14 @@ static int coachSourceID(GJGameLevel* level) {
     return bridge::loadSession(id, role) ? id : 0;
 }
 
+// any practice level made by this mod (even a Drills level with nothing to drill yet)
+static int practiceSetID(GJGameLevel* level) {
+    if (!level || level->m_levelType != GJLevelType::Editor) return 0;
+    int id = level->m_originalLevel.value();
+    if (id <= 0) return 0;
+    return bridge::loadSession(id, CoachSession::Role::Runs) ? id : 0;
+}
+
 // ------------------------------------------------------------------ My Levels (Create menu)
 
 class $modify(CoachLevelBrowserLayer, LevelBrowserLayer) {
@@ -118,7 +126,7 @@ static void launchLevel(GJGameLevel* level) {
 
 class $modify(CoachEditLevelLayer, EditLevelLayer) {
     void onPlay(CCObject* sender) {
-        int id = coachSourceID(m_level);
+        int id = practiceSetID(m_level);
         if (id <= 0 || !Mod::get()->getSettingValue<bool>("ask-difficulty")) {
             EditLevelLayer::onPlay(sender);
             return;
@@ -177,6 +185,8 @@ class $modify(CoachPlayLayer, PlayLayer) {
         bool masteredSomething = false;
         bool planDone = false;
         bool switchOnReset = false; // finished the level on a drill: move on when you replay
+        Ref<CheckpointObject> ourCheckpoint = nullptr; // checkpoint drills: the one the coach placed
+        bool waitingCheckpoint = false;
         std::vector<Ref<StartPosObject>> levelStartPos;
         std::map<int, Ref<StartPosObject>> liveStartPos;
         StartPosObject* active = nullptr;
@@ -190,6 +200,7 @@ class $modify(CoachPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
         auto f = m_fields.self();
+        setGameSpeed(1.f); // speed is applied per frame now (see CoachBaseLayer::update)
 
         if (!m_isPlatformer && Mod::get()->getSettingValue<bool>("record")) {
             f->recID = bridge::recordingIDFor(level);
@@ -221,6 +232,20 @@ class $modify(CoachPlayLayer, PlayLayer) {
     float speedScale() {
         auto f = m_fields.self();
         return difficultyTimeScale(f->difficulty) * f->slow;
+    }
+
+    // game speed for this frame (applied in GJBaseGameLayer::update, so other mods' speed settings can't undo it)
+    float coachSpeed() {
+        return coachActive() ? this->speedScale() : 1.f;
+    }
+
+    // is the player practicing the current item right now?
+    bool inThisItem() {
+        auto f = m_fields.self();
+        if (!coachActive()) return false;
+        auto const& it = this->item();
+        if (it.checkpoint) return f->ourCheckpoint != nullptr && m_isPracticeMode;
+        return m_startPosObject == f->active;
     }
 
     void buildCoachUI() {
@@ -267,7 +292,6 @@ class $modify(CoachPlayLayer, PlayLayer) {
         textButton(f->loopLabel, menu_selector(CoachPlayLayer::onToggleLoop), cx - 55);
         textButton(f->speedLabel, menu_selector(CoachPlayLayer::onSpeed), cx + 55);
 
-        setGameSpeed(this->speedScale());
         this->refreshCoachUI();
     }
 
@@ -350,6 +374,20 @@ class $modify(CoachPlayLayer, PlayLayer) {
         }
         f->current = index;
         auto const& it = this->item();
+        f->ourCheckpoint = nullptr;
+        f->waitingCheckpoint = false;
+        if (it.checkpoint) {
+            // moving blocks / no known start: play up to it (practice mode), the coach sets a checkpoint there
+            f->active = nullptr;
+            if (!m_isPracticeMode) this->togglePracticeMode(true);
+            this->removeAllCheckpoints();
+            this->switchToStartPosObject(nullptr);
+            Notification::create(fmt::format("Get to {} - the coach puts a checkpoint there and loops it", it.title),
+                                 NotificationIcon::Info, 3.f)
+                ->show();
+            this->refreshCoachUI();
+            return;
+        }
         StartPosObject* sp = nullptr;
         if (!it.fullRun) {
             sp = this->startPosFor(index);
@@ -362,7 +400,6 @@ class $modify(CoachPlayLayer, PlayLayer) {
         f->active = sp;
         if (m_isPracticeMode) this->removeAllCheckpoints(); // otherwise a reset goes to a checkpoint
         this->switchToStartPosObject(sp);
-        setGameSpeed(this->speedScale());
         this->refreshCoachUI();
     }
 
@@ -380,6 +417,31 @@ class $modify(CoachPlayLayer, PlayLayer) {
         });
     }
 
+    // back to the coach's checkpoint (drop any newer ones you placed)
+    void queueLoopCheckpoint() {
+        auto f = m_fields.self();
+        if (f->pending) return;
+        f->pending = true;
+        Ref<PlayLayer> self = this;
+        Loader::get()->queueInMainThread([self] {
+            auto pl = static_cast<CoachPlayLayer*>(self.data());
+            auto f = pl->m_fields.self();
+            f->pending = false;
+            if (PlayLayer::get() != self.data()) return;
+            bool stillThere = false;
+            for (auto cp : CCArrayExt<CheckpointObject*>(pl->m_checkpointArray)) stillThere |= cp == f->ourCheckpoint.data();
+            if (!stillThere) {
+                pl->goToItem(f->current);
+                return;
+            }
+            while (pl->m_checkpointArray->count() > 0 &&
+                   static_cast<CheckpointObject*>(pl->m_checkpointArray->lastObject()) != f->ourCheckpoint.data()) {
+                pl->removeCheckpoint(false);
+            }
+            pl->resetLevel(); // practice mode: back to the last checkpoint = the coach's
+        });
+    }
+
     void onPrevItem(CCObject*) { this->queueGoToItem(m_fields->current - 1); }
     void onNextItem(CCObject*) { this->queueGoToItem(m_fields->current + 1); }
     void onToggleLoop(CCObject*) {
@@ -389,7 +451,6 @@ class $modify(CoachPlayLayer, PlayLayer) {
     void onSpeed(CCObject*) {
         auto f = m_fields.self();
         f->slow = f->slow >= 1.f ? .85f : (f->slow > .8f ? .7f : (f->slow > .65f ? .55f : 1.f));
-        setGameSpeed(this->speedScale());
         this->refreshCoachUI();
     }
 
@@ -402,12 +463,14 @@ class $modify(CoachPlayLayer, PlayLayer) {
             // made it in slow motion: speed back up, it only counts at full speed
             f->slow = std::min(1.f, f->slow + .15f);
             if (f->slow > .97f) f->slow = 1.f;
-            setGameSpeed(this->speedScale());
-            Notification::create(fmt::format("Nice! Speeding up to {}%", static_cast<int>(std::lround(this->speedScale() * 100))),
+                Notification::create(fmt::format("Nice! Speeding up to {}%", static_cast<int>(std::lround(this->speedScale() * 100))),
                                  NotificationIcon::Info)
                 ->show();
             this->refreshCoachUI();
-            if (!fromComplete) this->queueGoToItem(f->current);
+            if (!fromComplete) {
+                if (it.checkpoint) this->queueLoopCheckpoint();
+                else this->queueGoToItem(f->current);
+            }
             return;
         }
         f->streak++;
@@ -427,6 +490,11 @@ class $modify(CoachPlayLayer, PlayLayer) {
             }
             if (Mod::get()->getSettingValue<bool>("auto-advance") && !last) next = f->current + 1;
             else f->streak = 0;
+        }
+        if (it.checkpoint && next == f->current && !fromComplete) {
+            this->refreshCoachUI();
+            this->queueLoopCheckpoint();
+            return;
         }
         if (fromComplete) {
             // pick it up from the next drill when you replay
@@ -497,10 +565,26 @@ class $modify(CoachPlayLayer, PlayLayer) {
             if (f->attemptActive && f->attempt.path.size() < 20000) f->attempt.path.emplace_back(x, y);
         }
 
-        if (coachActive() && f->loop && !f->pending) {
+        if (coachActive() && !f->pending) {
             auto const& it = this->item();
-            bool inThisItem = m_startPosObject == f->active;
-            if (inThisItem && !it.fullRun && x >= it.endX) this->cleanRun();
+            if (it.checkpoint && m_isPracticeMode) {
+                if (f->waitingCheckpoint) {
+                    // GD placed it during its update: that's ours
+                    f->waitingCheckpoint = false;
+                    if (m_checkpointArray->count() > 0) {
+                        f->ourCheckpoint = static_cast<CheckpointObject*>(m_checkpointArray->lastObject());
+                        Notification::create("Checkpoint set: " + it.title, NotificationIcon::Success, 2.f)->show();
+                        this->refreshCoachUI();
+                    }
+                } else if (!f->ourCheckpoint && x >= it.leadX && x <= it.leadX + 150) {
+                    // you're really here, with every trigger in its real state: checkpoint, the same way
+                    // GD's checkpoint button does it
+                    this->removeAllCheckpoints();
+                    this->queueCheckpoint();
+                    f->waitingCheckpoint = true;
+                }
+            }
+            if (f->loop && this->inThisItem() && !it.fullRun && x >= it.endX) this->cleanRun();
         }
     }
 
@@ -517,7 +601,7 @@ class $modify(CoachPlayLayer, PlayLayer) {
     void levelComplete() {
         this->endAttempt(Attempt::Completed);
         PlayLayer::levelComplete();
-        if (coachActive() && m_startPosObject == m_fields->active) this->cleanRun(true);
+        if (coachActive() && this->inThisItem()) this->cleanRun(true);
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -537,7 +621,7 @@ class $modify(CoachPlayLayer, PlayLayer) {
 
         if (coachActive()) {
             auto const& it = this->item();
-            if (m_startPosObject == f->active && x >= it.leadX - 30 && x <= it.endX + 30) {
+            if (this->inThisItem() && x >= it.leadX - 30 && x <= it.endX + 30) {
                 f->streak = 0;
                 f->itemDeaths++;
                 f->deathsSinceClean++;
@@ -547,8 +631,7 @@ class $modify(CoachPlayLayer, PlayLayer) {
                     f->deathsSinceClean >= slowAfter && f->slow > .6f) {
                     f->slow = std::max(.55f, f->slow - .15f);
                     f->deathsSinceClean = 0;
-                    setGameSpeed(this->speedScale());
-                    Notification::create(fmt::format("Slowing down to {}% - get it clean, then speed back up",
+                                Notification::create(fmt::format("Slowing down to {}% - get it clean, then speed back up",
                                                      static_cast<int>(std::lround(this->speedScale() * 100))),
                                          NotificationIcon::Info)
                         ->show();
@@ -598,6 +681,13 @@ class $modify(CoachPlayLayer, PlayLayer) {
 
 // clicks, for "how you move": GD routes every jump press/release through here
 class $modify(CoachBaseLayer, GJBaseGameLayer) {
+    // Nerfed 80% / Buffed 110% / slow-mo: scale the game's own time step (the music keeps its pace)
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        if (pl && static_cast<GJBaseGameLayer*>(pl) == this) dt *= static_cast<CoachPlayLayer*>(pl)->coachSpeed();
+        GJBaseGameLayer::update(dt);
+    }
+
     void handleButton(bool down, int button, bool isPlayer1) {
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
         if (button != 1 || !isPlayer1) return; // 1 = jump

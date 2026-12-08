@@ -14,20 +14,30 @@ Built for **Geometry Dash 2.2091** with **Geode 6.1.0**, the current versions as
      Sections where triggers move the blocks can't be cut out, so they're practiced in Runs instead.
    - **Runs <name>**: the real level with a start position at every hard part, plus *hardest part to the
      end* and a *full run from 0%*.
-3. Press **Play** and pick how to practice. Nerfed and Buffed **change the level itself**:
-   | | The level | Game speed | Drills | Clean runs | Slow-mo help |
-   |---|---|---|---|---|---|
-   | **Nerfed** | removes the spikes/saws that kill you most, the ones right next to your path, and every third spike in crowded spots of the hard parts | 80% | smaller pieces | one fewer | yes |
-   | **Original** | unchanged | 100% | normal | 3 | yes |
-   | **Buffed** | adds spikes tight around the path your successful runs take | 110% | full sections, 2× "to the end" | two more | no |
-
-   It stays possible by construction: Nerfed only *removes* hazards, and Buffed only adds them outside the
-   band your successful runs went through (half an icon + half a spike + a safety gap). Buffed needs a few
-   of your runs through a part first; parts with moving blocks or dual mode aren't buffed.
+3. Press **Play** and pick how to practice. Nerfed and Buffed **change the level itself**, following how
+   GD creators nerf and buff levels (e.g. Silent clubstep and Sakupen Hell's nerfs, Buffbath / Deambath's
+   buffs: wider or tighter ship and wave gaps, fewer or extra spikes):
+   - **Nerfed:** removes every hazard that has killed you, hazards along the path your runs take, half the
+     spikes in crowded spots of the hard parts, and blocks hanging over your path (and wave floors), giving
+     the "wider gaps" nerf. It only ever *removes* things, and never a floor you stand on, an orb, a pad or a
+     portal. Game speed 80%, smaller pieces.
+   - **Buffed:** adds spikes tight around the band your successful runs went through, across the whole
+     level: the "tighter gaps" buff. They're never inside that band, so your proven path stays possible.
+     Game speed 110%, full sections only, more clean runs.
+   - A note at the start of the level says exactly what changed.
 4. The coach bar at the top shows the drill, your clean runs, your deaths and the game speed.
    **◀ ▶** switch drills, **Loop** restarts the drill when you reach its end, and **Slow-mo** cycles
    100 / 85 / 70 / 55%. Clean runs only count at full speed. After 8 deaths in a row on one drill the
    coach slows things down for you, and speeds back up as you get it clean.
+
+## Start positions
+
+The coach only starts you **where one of your runs really was and then kept going**, never at a guess.
+- Drill stations are built only from those known places.
+- Parts with **moving blocks** (a start position skips the triggers that move them into place, which is
+  why you could spawn outside the level) and parts you haven't got through yet use **checkpoint practice**
+  in the Runs level instead. The coach turns on practice mode, you play up to the part, and the moment you
+  get there it places a GD practice checkpoint (with every trigger in its real state) and loops it.
 
 ## How the coach learns you
 

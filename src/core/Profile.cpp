@@ -102,6 +102,35 @@ Recording Recording::deserialize(std::string_view s) {
 
 // ---------------------------------------------------------------- attempts / profile
 
+std::optional<Recording::Sample> Profile::knownStart(float x, float maxDist) const {
+    int key = static_cast<int>(x / 15.f);
+    std::optional<Recording::Sample> best;
+    float bestD = maxDist;
+    for (int k = key - 4; k <= key + 4; ++k) {
+        auto it = starts.find(k);
+        if (it != starts.end()) {
+            float d = std::abs(it->second.x - x);
+            if (d <= bestD) {
+                bestD = d;
+                best = it->second;
+            }
+            continue;
+        }
+        // older data: a position sample counts if at least two runs went through there at that height
+        auto ps = rec.path.find(k);
+        auto env = envelope.find(k);
+        if (ps != rec.path.end() && env != envelope.end() && env->second.n >= 2 && ps->second.y >= env->second.lo - 2 &&
+            ps->second.y <= env->second.hi + 2) {
+            float d = std::abs(ps->second.x - x);
+            if (d <= bestD) {
+                bestD = d;
+                best = ps->second;
+            }
+        }
+    }
+    return best;
+}
+
 void Profile::addKiller(float x, float y) {
     killers[{static_cast<int>(std::lround(x / 15.f)), static_cast<int>(std::lround(y / 15.f))}]++;
 }
@@ -110,16 +139,18 @@ void Profile::addAttempt(Attempt a) {
     if (a.result == Attempt::Abandoned) return;
     // the part of this run that clearly got through (not the last moments before a death)
     float safeUntil = a.result == Attempt::Completed ? 1e9f : a.endX - 120.f;
-    for (auto const& [x, y] : a.path) {
-        if (x > safeUntil) break;
-        auto& b = envelope[static_cast<int>(x / 15.f)];
+    for (auto const& smp : a.path) {
+        if (smp.x > safeUntil) break;
+        int k = static_cast<int>(smp.x / 15.f);
+        auto& b = envelope[k];
         if (b.n == 0) {
-            b.lo = b.hi = y;
+            b.lo = b.hi = smp.y;
         } else {
-            b.lo = std::min(b.lo, y);
-            b.hi = std::max(b.hi, y);
+            b.lo = std::min(b.lo, smp.y);
+            b.hi = std::max(b.hi, smp.y);
         }
         b.n++;
+        starts[k] = smp; // you were here and kept going: a safe place to start
     }
     a.path.clear();
     a.path.shrink_to_fit();
@@ -141,6 +172,12 @@ std::string Profile::serialize() const {
     s += rec.serialize() + "\n";
     s += "E";
     for (auto const& [k, b] : envelope) s += " " + std::to_string(k) + ":" + fmtNum(b.lo) + ":" + fmtNum(b.hi) + ":" + std::to_string(b.n);
+    s += "\nS";
+    for (auto const& [k, p] : starts) {
+        int flags = (p.state.mini ? 1 : 0) | (p.state.flipped ? 2 : 0) | (p.state.mirrored ? 4 : 0) | (p.state.dual ? 8 : 0);
+        s += " " + std::to_string(k) + ":" + fmtNum(p.x) + ":" + fmtNum(p.y) + ":" + std::to_string((int)p.state.mode) + ":" +
+             std::to_string((int)p.state.speed) + ":" + std::to_string(flags);
+    }
     s += "\nK";
     for (auto const& [k, c] : killers) s += " " + std::to_string(k.first) + ":" + std::to_string(k.second) + ":" + std::to_string(c);
     s += "\n";
@@ -179,6 +216,24 @@ Profile Profile::deserialize(std::string_view s) {
                 Band b;
                 if (f.size() == 4 && parseInt(f[0], k) && parseFloat(f[1], b.lo) && parseFloat(f[2], b.hi) && parseInt(f[3], b.n))
                     p.envelope[k] = b;
+            }
+            continue;
+        }
+        if (!lines[i].empty() && lines[i][0] == 'S') {
+            for (auto item : split(lines[i], ' ')) {
+                auto f = split(item, ':');
+                int k = 0, mode = 0, speed = 0, flags = 0;
+                Recording::Sample smp;
+                if (f.size() != 6 || !parseInt(f[0], k) || !parseFloat(f[1], smp.x) || !parseFloat(f[2], smp.y) ||
+                    !parseInt(f[3], mode) || !parseInt(f[4], speed) || !parseInt(f[5], flags))
+                    continue;
+                smp.state.mode = static_cast<Mode>(std::clamp(mode, 0, 7));
+                smp.state.speed = static_cast<Speed>(std::clamp(speed, 0, 4));
+                smp.state.mini = flags & 1;
+                smp.state.flipped = flags & 2;
+                smp.state.mirrored = flags & 4;
+                smp.state.dual = flags & 8;
+                p.starts[k] = smp;
             }
             continue;
         }

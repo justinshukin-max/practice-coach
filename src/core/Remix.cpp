@@ -37,23 +37,44 @@ bool bandAt(Profile const& p, float x, int span, int minRuns, float& lo, float& 
     return any;
 }
 
-bool blocksSpace(Kind k) {
-    return isGameplay(k);
-}
 
 } // namespace
+
+// player state at x: from your own runs when known, otherwise from the portals
+static PlayerState stateAtX(ParsedLevel const& level, std::vector<std::pair<float, PlayerState>> const& changes, Profile const* p, float x) {
+    if (p) {
+        auto it = p->starts.find(static_cast<int>(x / 15.f));
+        if (it != p->starts.end()) return it->second.state;
+    }
+    PlayerState st = level.start;
+    auto it = std::upper_bound(changes.begin(), changes.end(), x, [](float v, auto const& c) { return v < c.first; });
+    if (it != changes.begin()) st = (it - 1)->second;
+    return st;
+}
 
 Remix remixLevel(ParsedLevel const& level, Analysis const& analysis, Profile const* profile, Difficulty d) {
     Remix r;
     r.drop.assign(level.raw.size(), 0);
     if (d == Difficulty::Original) return r;
 
+    std::vector<std::pair<float, PlayerState>> changes;
+    {
+        Tracker t;
+        t.st = level.start;
+        for (auto const& o : level.objects) {
+            if (!isStateEvent(o.kind)) continue;
+            if (t.apply(o) != 0) changes.emplace_back(o.x, t.st);
+        }
+    }
+    bool havePath = profile && !profile->envelope.empty();
+
     if (d == Difficulty::Nerfed) {
-        int killers = 0, scrapes = 0, crowded = 0;
-        // 1) the hazards that kill you the most
+        // How creators nerf: wider ship/wave gaps, fewer spikes, fewer tight timings, no traps.
+        // Here: only REMOVE things, so it can't become impossible.
+        int killers = 0, scrapes = 0, crowded = 0, ceilings = 0;
+        // 1) every hazard that has killed you
         if (profile) {
             for (auto const& [key, count] : profile->killers) {
-                if (count < 2) continue;
                 float kx = key.first * 15.f, ky = key.second * 15.f;
                 forRawNear(level, kx - 20, kx + 20, [&](uint32_t i, RawObj const& o) {
                     if (o.kind == Kind::Hazard && !r.drop[i] && std::abs(o.y - ky) <= 20) {
@@ -63,22 +84,32 @@ Remix remixLevel(ParsedLevel const& level, Analysis const& analysis, Profile con
                 });
             }
         }
-        // 2) hazards right next to the path your successful runs take (the ones you barely dodge)
-        //    (only in the hard parts, so the rest of the level still feels like the level)
-        if (profile && !profile->envelope.empty()) {
-            for (auto const& sec : analysis.sections) {
-                forRawNear(level, sec.leadX, sec.endX, [&](uint32_t i, RawObj const& o) {
-                    if (o.kind != Kind::Hazard || r.drop[i]) return;
-                    float lo, hi;
-                    if (!bandAt(*profile, o.x, 2, 1, lo, hi)) return;
-                    if (o.y >= lo - 35 && o.y <= hi + 35) {
+        if (havePath) {
+            for (uint32_t i = 0; i < level.raw.size(); ++i) {
+                auto const& o = level.raw[i];
+                if (r.drop[i] || (o.kind != Kind::Hazard && o.kind != Kind::Solid)) continue;
+                float lo, hi;
+                if (o.kind == Kind::Hazard) {
+                    // 2) hazards next to (or that you jump over on) the path your runs take
+                    if (bandAt(*profile, o.x, 2, 1, lo, hi) && o.y >= lo - 40 && o.y <= hi + 40) {
                         r.drop[i] = 1;
                         scrapes++;
                     }
-                });
+                    continue;
+                }
+                // 3) wider gaps: blocks hanging over your path (and wave floors). Never floors you stand on.
+                if (!bandAt(*profile, o.x, 1, 2, lo, hi)) continue;
+                auto st = stateAtX(level, changes, profile, o.x);
+                if (st.mode == Mode::Ball || st.mode == Mode::Spider || st.dual) continue; // they use ceilings
+                bool over = st.flipped ? (o.y < lo - 20 && o.y > lo - 150) : (o.y > hi + 20 && o.y < hi + 150);
+                bool under = st.flipped ? (o.y > hi + 20 && o.y < hi + 150) : (o.y < lo - 20 && o.y > lo - 150);
+                if (over || (st.mode == Mode::Wave && under)) {
+                    r.drop[i] = 1;
+                    ceilings++;
+                }
             }
         }
-        // 3) thin out crowded hazards in the hard parts (every third one that has a neighbour)
+        // 4) half of the spikes in crowded spots of the hard parts
         for (auto const& sec : analysis.sections) {
             std::vector<uint32_t> hz;
             forRawNear(level, sec.leadX, sec.endX, [&](uint32_t i, RawObj const& o) {
@@ -88,64 +119,60 @@ Remix remixLevel(ParsedLevel const& level, Analysis const& analysis, Profile con
             for (uint32_t i : hz) {
                 auto const& o = level.raw[i];
                 bool crowdedHere = false;
-                for (uint32_t j : hz) {
+                for (uint32_t j : hz)
                     if (j != i && std::abs(level.raw[j].x - o.x) <= 31 && std::abs(level.raw[j].y - o.y) <= 31) {
                         crowdedHere = true;
                         break;
                     }
-                }
-                if (crowdedHere && (++n % 3 == 0)) {
+                if (crowdedHere && (++n % 2 == 0)) {
                     r.drop[i] = 1;
                     crowded++;
                 }
             }
         }
         r.removed = killers + scrapes + crowded;
-        char buf[200];
-        std::snprintf(buf, sizeof(buf), "Nerfed level: removed %d hazards (%d that killed you most, %d next to your path, %d from crowded spots).",
-                      r.removed, killers, scrapes, crowded);
+        r.removedBlocks = ceilings;
+        char buf[260];
+        std::snprintf(buf, sizeof(buf),
+                      "NERFED: removed %d hazards (%d that killed you, %d along your path, %d from crowded spots) and %d blocks "
+                      "over your path.%s",
+                      r.removed, killers, scrapes, crowded, ceilings,
+                      havePath ? "" : " Play the real level so it can open up the path you take.");
         r.summary = buf;
         return r;
     }
 
-    // Buffed: tighten the space around your proven path
+    // Buffed - how creators buff: tighter ship/wave gaps, extra spikes. Here: spikes tight around the band
+    // your successful runs went through, never inside it, so your proven path stays possible.
     constexpr float MARGIN = 45.f; // center distance: half your icon + half a spike + sampling slack
-    for (auto const& sec : analysis.sections) {
-        if (sec.dynamic || sec.state.dual) {
-            r.lockedSections++;
-            continue;
-        }
-        int addedHere = 0;
-        for (float x = sec.startX; x < sec.endX && addedHere < 60; x += 60) {
+    if (havePath) {
+        for (float x = 30; x < level.maxX && r.add.size() < 1500; x += 30) {
             float lo, hi;
-            if (!profile || !bandAt(*profile, x, 3, 2, lo, hi)) continue;
+            if (!bandAt(*profile, x, 2, 2, lo, hi)) continue;
+            auto st = stateAtX(level, changes, profile, x);
+            if (st.dual) continue; // the second icon's path isn't known
             struct Cand {
                 float y, rot;
             };
             Cand cands[2] = {{hi + MARGIN, 180.f}, {lo - MARGIN, 0.f}};
             for (auto const& c : cands) {
-                if (c.y < 105 || c.y > 3000) continue; // below the ground / silly high
+                if (c.y < 105 || c.y > 3000) continue; // in the ground / silly high
                 bool free = true;
-                forRawNear(level, x - 40, x + 40, [&](uint32_t, RawObj const& o) {
-                    if (blocksSpace(o.kind) && std::abs(o.y - c.y) < 40) free = false;
+                forRawNear(level, x - 35, x + 35, [&](uint32_t, RawObj const& o) {
+                    if (isGameplay(o.kind) && std::abs(o.y - c.y) < 35) free = false;
                 });
-                for (auto const& a : r.add)
-                    if (std::abs(a.x - x) < 30 && std::abs(a.y - c.y) < 30) free = false;
                 if (!free) continue;
                 r.add.push_back(AddedObj{8, x, c.y, c.rot});
-                addedHere++;
             }
         }
-        if (addedHere == 0) r.lockedSections++;
     }
     r.added = static_cast<int>(r.add.size());
-    char buf[200];
+    char buf[260];
     if (r.added == 0) {
-        std::snprintf(buf, sizeof(buf), "Buffed level: play the real level a few times first - the coach only adds spikes where "
-                                        "your successful runs prove it stays possible.");
+        std::snprintf(buf, sizeof(buf), "BUFFED: play the real level a few times first - spikes only go where your successful runs "
+                                        "prove it stays possible.");
     } else {
-        std::snprintf(buf, sizeof(buf), "Buffed level: added %d spikes around the path your successful runs take%s.", r.added,
-                      r.lockedSections ? " (some parts need more of your runs first)" : "");
+        std::snprintf(buf, sizeof(buf), "BUFFED: added %d spikes tight around the path your successful runs take.", r.added);
     }
     r.summary = buf;
     return r;

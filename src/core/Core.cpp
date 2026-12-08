@@ -208,6 +208,19 @@ bool detail::isStateEvent(Kind k) {
            k == Kind::SizePortal || k == Kind::MirrorPortal || k == Kind::DualPortal;
 }
 
+// move, rotate, follow, toggle, scale, follow player Y, touch/count/collision/on-death toggles,
+// advanced follow, area/enter move/rotate/scale, keyframe animation, toggle orb
+bool detail::isMovementTrigger(int id) {
+    switch (id) {
+        case 901: case 1346: case 1347: case 1049: case 2067: case 1814: case 1595: case 1611: case 1811:
+        case 1812: case 1815: case 3016: case 3006: case 3007: case 3008: case 3011: case 3012: case 3013:
+        case 3017: case 3018: case 3019: case 3032: case 3033: case 3609: case 1594:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool detail::isCopyable(Kind k) {
     return isGameplay(k) || k == Kind::Deco || k == Kind::Text;
 }
@@ -253,6 +266,7 @@ std::optional<ParsedLevel> parseLevel(std::string_view plain, Classifier const& 
         auto kv = split(seg, ',');
         RawObj ro;
         bool hasId = false, noTouch = false;
+        int targets[2] = {0, 0}, nTargets = 0;
         ro.groupStart = static_cast<uint32_t>(level.groupPool.size());
         for (size_t i = 0; i + 1 < kv.size(); i += 2) {
             auto key = kv[i];
@@ -271,8 +285,12 @@ std::optional<ParsedLevel> parseLevel(std::string_view plain, Classifier const& 
                 }
             } else if (key == "51" || key == "71") { // target group(s) of triggers / toggle orbs
                 int gid = 0;
-                if (parseInt(val, gid) && gid > 0) level.targetedGroups.insert(gid);
+                if (parseInt(val, gid) && gid > 0 && nTargets < 2) targets[nTargets++] = gid;
             }
+        }
+        // only triggers that MOVE or TOGGLE objects make a part "moving" (color, fade, pulse, camera... don't)
+        if (hasId && isMovementTrigger(ro.id)) {
+            for (int t = 0; t < nTargets; ++t) level.targetedGroups.insert(targets[t]);
         }
         if (!hasId) ro.id = 0;
         level.rawIds.push_back(ro.id);

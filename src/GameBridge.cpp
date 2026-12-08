@@ -277,18 +277,34 @@ BuildResult buildPracticeSet(int sourceID, std::string const& sourceName, GJGame
         level->m_originalLevel = sourceID;
         return level;
     };
-    if (!drillsStr.empty()) r.drills = makeOrUpdate(CoachSession::Role::Drills, drillsStr);
+    bool noDrills = drillsStr.empty();
+    if (noDrills) {
+        // Nothing to cut out yet - still rebuild it, so it never keeps an old design around
+        auto text = [](float y, std::string const& t, float scale) {
+            return "1,914,2,300,3," + fmtNum(y) + ",32," + fmtNum(scale) + ",31," + encodeTextObjectString(t) + ";";
+        };
+        drillsStr = parsed->header + ";" + text(285, "NO DRILL STATIONS YET", 0.7f) +
+                    text(250, "The coach only starts you where one of your runs really went.", 0.4f) +
+                    text(230, "Play the real level (or the Runs level), then come back.", 0.4f) + "1,1,2,15,3,15;";
+    }
+    if (noDrills ? findPracticeLevel(sourceID, CoachSession::Role::Drills) != nullptr || info : true) {
+        r.drills = makeOrUpdate(CoachSession::Role::Drills, drillsStr);
+    }
     r.runs = makeOrUpdate(CoachSession::Role::Runs, runsStr);
     if (!r.drills && !r.runs) return fail("GD couldn't create the practice levels.");
     LocalLevelManager::sharedState()->save(false);
 
-    if (r.drills) saveSession(CoachSession::fromDrills(plan.drills, CoachSession::Role::Drills, difficulty, sourceID, sourceName, parsed->maxX));
+    if (r.drills && !noDrills) {
+        saveSession(CoachSession::fromDrills(plan.drills, CoachSession::Role::Drills, difficulty, sourceID, sourceName, parsed->maxX));
+    } else {
+        mod->setSavedValue<std::string>(fmt::format("session-drills-{}", sourceID), "");
+    }
     saveSession(CoachSession::fromDrills(plan.runs, CoachSession::Role::Runs, difficulty, sourceID, sourceName, parsed->maxX));
     saveDifficulty(sourceID, difficulty);
     if (profile.levelLength > 0 && !profile.empty()) saveProfile(sourceID, profile);
 
     r.ok = true;
-    r.drillCount = r.drills ? static_cast<int>(plan.drills.size()) : 0;
+    r.drillCount = noDrills ? 0 : static_cast<int>(plan.drills.size());
     r.runCount = static_cast<int>(plan.runs.size());
     for (auto const& d : plan.drills) {
         r.totalStarts++;

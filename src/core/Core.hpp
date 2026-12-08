@@ -142,7 +142,7 @@ struct Attempt {
     Result result = Abandoned;
     bool practice = false;
     std::vector<std::pair<float, bool>> clicks; // (x, pressed) for player 1
-    std::vector<std::pair<float, float>> path;  // (x, y) every half block - not saved, folded into Profile::envelope
+    std::vector<Recording::Sample> path;        // every half block - not saved, folded into Profile::envelope/starts
 };
 
 struct Profile {
@@ -159,10 +159,14 @@ struct Profile {
         int n = 0;
     };
     std::map<int, Band> envelope;
+    // Known-good places to start: where a run of yours was AND then kept going (key = x / 15)
+    std::map<int, Recording::Sample> starts;
     // What killed you: key = (round(x/15), round(y/15)) of the hazard, value = count
     std::map<std::pair<int, int>, int> killers;
 
     void addKiller(float x, float y);
+    // a place you've really been and got through from (exact start position), if any within maxDist
+    std::optional<Recording::Sample> knownStart(float x, float maxDist) const;
     static constexpr size_t MAX_ATTEMPTS = 120;
     static constexpr size_t MAX_CLICKS = 600;
 
@@ -259,6 +263,7 @@ struct Drill {
     float srcLead = 0, srcStart = 0, srcEnd = 0; // in the original level
     Entry entry;
     int goal = 3;
+    bool checkpoint = false; // no start position: practice checkpoint when you reach it (Runs level)
     std::string title, detail;
     float newLead = 0, newEnd = 0; // where it ended up in the generated level
 };
@@ -282,7 +287,7 @@ struct PlanConfig {
 struct PracticePlan {
     std::vector<Drill> drills; // the new drill level
     std::vector<Drill> runs;   // the runs level (original + start positions)
-    int staticSections = 0, dynamicSections = 0, lockedMicro = 0;
+    int staticSections = 0, dynamicSections = 0, lockedMicro = 0, checkpointSections = 0;
     std::string summary;
 };
 
@@ -302,7 +307,7 @@ struct AddedObj {
 struct Remix {
     std::vector<uint8_t> drop; // per raw object
     std::vector<AddedObj> add;
-    int removed = 0, added = 0, lockedSections = 0;
+    int removed = 0, removedBlocks = 0, added = 0, lockedSections = 0;
     std::string summary;
 };
 Remix remixLevel(ParsedLevel const& level, Analysis const& analysis, Profile const* profile, Difficulty d);
@@ -332,6 +337,7 @@ struct CoachSession {
         DrillKind kind = DrillKind::Section;
         float srcStart = 0, srcEnd = 0; // stretch of the original level (practice stats)
         bool fullRun = false;
+        bool checkpoint = false; // moving blocks / no known start: the coach sets a practice checkpoint when you get there
         std::string title, detail;
     };
     Role role = Role::Drills;

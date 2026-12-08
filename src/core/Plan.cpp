@@ -96,12 +96,22 @@ PracticePlan planPractice(ParsedLevel const& level, Analysis const& analysis, Pr
         full.title = sname + " full section";
         full.detail = sec.reasons;
 
-        // in place, inside the original level - always possible, moving parts and all
-        plan.runs.push_back(full);
+        // Start positions only where one of your runs really was and kept going. Parts with moving
+        // blocks (a start position skips the triggers that put them in place) or no known start use a
+        // practice checkpoint instead, set by the coach the moment you get there.
+        bool known = sec.fromRecording;
+        Drill run = full;
+        run.checkpoint = sec.dynamic || !known;
+        if (run.checkpoint) run.detail = "the coach sets a checkpoint when you get here - " + sec.reasons;
+        plan.runs.push_back(run);
 
         if (sec.dynamic) {
             plan.dynamicSections++;
             continue; // its objects are moved by triggers: can't be cut out into a drill station
+        }
+        if (!known) {
+            plan.checkpointSections++;
+            continue; // no known place to start a drill station from yet
         }
         plan.staticSections++;
 
@@ -224,6 +234,7 @@ PracticePlan planPractice(ParsedLevel const& level, Analysis const& analysis, Pr
     for (size_t k = 0; k < byRank.size() && k < static_cast<size_t>(toEnd); ++k) {
         Drill d = plan.runs[byRank[k]];
         d.kind = DrillKind::RunToEnd;
+        // keep its checkpoint flag: same start as the section
         d.srcEnd = level.maxX + 30;
         d.goal = 1;
         d.title = "S" + std::to_string(byRank[k] + 1) + " to the end";
@@ -244,11 +255,12 @@ PracticePlan planPractice(ParsedLevel const& level, Analysis const& analysis, Pr
     fullRun.detail = "the real thing, from 0%";
     plan.runs.push_back(fullRun);
 
-    char buf[256];
-    std::snprintf(buf, sizeof(buf), "%d drills from %d sections%s%s.", (int)plan.drills.size(), plan.staticSections,
-                  plan.dynamicSections ? (", " + std::to_string(plan.dynamicSections) + " with moving parts only in Runs").c_str() : "",
-                  plan.lockedMicro ? (", " + std::to_string(plan.lockedMicro) + " small pieces locked until you play the level").c_str() : "");
-    plan.summary = buf;
+    std::string sum = std::to_string(plan.drills.size()) + " drills from " + std::to_string(plan.staticSections) + " sections";
+    if (plan.dynamicSections) sum += ", " + std::to_string(plan.dynamicSections) + " with moving blocks (checkpoint practice in Runs)";
+    if (plan.checkpointSections)
+        sum += ", " + std::to_string(plan.checkpointSections) + " you haven't got through yet (checkpoint practice in Runs)";
+    if (plan.lockedMicro) sum += ", " + std::to_string(plan.lockedMicro) + " small pieces locked until you play further";
+    plan.summary = sum + ".";
     return plan;
 }
 
@@ -288,6 +300,23 @@ static std::string relocate(std::string const& raw, float x, float dx) {
     return out;
 }
 
+// a visible note at the start of the level saying what Nerfed / Buffed changed
+static void addRemixNote(std::string& out, GenOptions const& opt) {
+    if (!opt.addLabels || !opt.remix || opt.remix->summary.empty()) return;
+    std::string text = opt.remix->summary;
+    // split into lines of <= 60 characters
+    float y = 375;
+    while (!text.empty()) {
+        size_t cut = text.size() <= 60 ? text.size() : text.rfind(' ', 60);
+        if (cut == std::string::npos || cut == 0) cut = std::min<size_t>(60, text.size());
+        out += textString(300, y, text.substr(0, cut), 0.4f);
+        out += ';';
+        text.erase(0, cut);
+        while (!text.empty() && text.front() == ' ') text.erase(0, 1);
+        y -= 18;
+    }
+}
+
 static void addLabels(std::string& out, Drill const& d, int number) {
     float y = d.entry.y + 150;
     out += textString(d.newLead, y, std::to_string(number) + ". " + d.title, 0.6f);
@@ -306,6 +335,7 @@ std::string buildDrillsLevel(ParsedLevel const& level, PracticePlan& plan, GenOp
     if (plan.drills.empty()) return {};
     std::string out = level.header;
     out += ';';
+    addRemixNote(out, opt);
     float cursor = 450;
     int number = 0;
     for (auto& d : plan.drills) {
@@ -359,12 +389,17 @@ std::string buildRunsLevel(ParsedLevel const& level, PracticePlan& plan, GenOpti
             out += ';';
         }
     }
+    addRemixNote(out, opt);
     int number = 0;
     for (auto& d : plan.runs) {
         ++number;
         d.newLead = d.entry.x;
         d.newEnd = d.srcEnd;
         if (d.kind == DrillKind::FullRun) continue; // starts at the real start, no start position
+        if (d.checkpoint) {                         // no start position: a practice checkpoint when you get there
+            if (opt.addLabels && d.kind != DrillKind::RunToEnd) addLabels(out, d, number);
+            continue;
+        }
         out += startPosString(d.newLead, d.entry.y, d.entry.state);
         out += ';';
         if (opt.addLabels && d.kind != DrillKind::RunToEnd) addLabels(out, d, number);
@@ -393,6 +428,7 @@ CoachSession CoachSession::fromDrills(std::vector<Drill> const& drills, Role rol
         it.srcStart = d.srcStart;
         it.srcEnd = d.srcEnd;
         it.fullRun = d.kind == DrillKind::FullRun;
+        it.checkpoint = d.checkpoint;
         it.title = d.title;
         it.detail = d.detail;
         cs.items.push_back(std::move(it));
@@ -410,7 +446,7 @@ std::string CoachSession::serialize() const {
         int flags = (e.state.mini ? 1 : 0) | (e.state.flipped ? 2 : 0) | (e.state.mirrored ? 4 : 0) | (e.state.dual ? 8 : 0);
         s += fmtNum(e.leadX) + "," + fmtNum(e.endX) + "," + fmtNum(e.spawnY) + "," + std::to_string((int)e.state.mode) + "," +
              std::to_string((int)e.state.speed) + "," + std::to_string(flags) + "," + std::to_string(e.goal) + "," +
-             std::to_string((int)e.kind) + "," + fmtNum(e.srcStart) + "," + fmtNum(e.srcEnd) + "," + (e.fullRun ? "1" : "0") + "," +
+             std::to_string((int)e.kind) + "," + fmtNum(e.srcStart) + "," + fmtNum(e.srcEnd) + "," + (e.fullRun ? "1" : "0") + "," + (e.checkpoint ? "1" : "0") + "," +
              base64Encode(e.title) + "," + base64Encode(e.detail);
     }
     return s;
@@ -430,7 +466,7 @@ std::optional<CoachSession> CoachSession::deserialize(std::string_view s) {
     if (!parts[6].empty()) {
         for (auto item : split(parts[6], ';')) {
             auto f = split(item, ',');
-            if (f.size() != 13) continue;
+            if (f.size() != 14) continue;
             Item e;
             int mode = 0, speed = 0, flags = 0, kind = 0;
             if (!parseFloat(f[0], e.leadX) || !parseFloat(f[1], e.endX) || !parseFloat(f[2], e.spawnY) || !parseInt(f[3], mode) ||
@@ -445,8 +481,9 @@ std::optional<CoachSession> CoachSession::deserialize(std::string_view s) {
             e.state.dual = flags & 8;
             e.kind = static_cast<DrillKind>(std::clamp(kind, 0, 6));
             e.fullRun = f[10] == "1";
-            e.title = base64Decode(f[11]);
-            e.detail = base64Decode(f[12]);
+            e.checkpoint = f[11] == "1";
+            e.title = base64Decode(f[12]);
+            e.detail = base64Decode(f[13]);
             cs.items.push_back(std::move(e));
         }
     }

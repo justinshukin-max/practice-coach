@@ -160,7 +160,7 @@ Entry entryAt(ParsedLevel const& level, float x, float untilX, Profile const* pr
     Tracker t = trackerAt(level, e.x);
     e.state = t.st;
     if (profile) {
-        if (auto smp = profile->rec.nearestSample(e.x, 45.f)) {
+        if (auto smp = profile->knownStart(e.x, 45.f)) {
             e.exact = true;
             e.state = smp->state;
             e.y = smp->y;

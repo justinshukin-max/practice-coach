@@ -11,6 +11,7 @@ bool isGameplay(Kind k);
 bool isStateEvent(Kind k);
 // objects that may be copied into a drill station (gameplay + looks, never triggers)
 bool isCopyable(Kind k);
+bool isMovementTrigger(int id);
 
 struct Tracker {
     PlayerState st;

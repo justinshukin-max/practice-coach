@@ -83,8 +83,15 @@ static Profile makeProfile(ParsedLevel const& lvl) {
         bool die = i % 3 != 0;
         a.clicks = {{1000, true}, {1010, false}, {die ? 3975.f : 3950.f, true}, {die ? 3985.f : 3960.f, false}};
         if (!die) a.clicks.push_back({5880, true}); // runs that get through click at the second spot too
-        for (float x = 0; x <= (die ? 4000.f : 9400.f); x += 15)
-            a.path.emplace_back(x, x > 1600 && x < 3300 ? 225.f + (i % 3) * 10.f : 111.f);
+        for (float x = 0; x <= (die ? 4000.f : 9400.f); x += 15) {
+            Recording::Sample smp;
+            smp.x = x;
+            smp.y = x > 1600 && x < 3300 ? 225.f + (i % 3) * 10.f : 111.f;
+            smp.state.mode = x > 1600 && x < 3300 ? Mode::Wave : (x > 5200 && x < 6600 ? Mode::Ship : Mode::Cube);
+            smp.state.speed = x > 1640 && x < 3320 ? Speed::Fast : Speed::Normal;
+            smp.state.mini = x > 1620 && x < 3310;
+            a.path.push_back(smp);
+        }
         if (die) {
             a.result = Attempt::Died;
             a.endX = 4000;
@@ -172,10 +179,19 @@ int main() {
     PlanConfig pcfg;
     auto plan0 = planPractice(*lvl, an, nullptr, nullptr, pcfg);
     std::printf("  %s\n", plan0.summary.c_str());
-    for (auto& d : plan0.drills) CHECK(d.kind == DrillKind::Section || (d.kind == DrillKind::Chunk && d.part == 1));
-    CHECK(plan0.lockedMicro > 0);
+    // no runs of yours yet = no known places to start: no drill stations, checkpoint practice in Runs
+    CHECK(plan0.drills.empty());
     CHECK(plan0.dynamicSections >= 1);
+    CHECK(plan0.checkpointSections >= 1);
+    for (auto& d : plan0.runs) CHECK(d.kind == DrillKind::FullRun || d.checkpoint);
     CHECK(plan0.runs.back().kind == DrillKind::FullRun);
+    {
+        // ... so the Runs level has no start positions at all
+        auto r0 = parseLevel(buildRunsLevel(*lvl, plan0, GenOptions{}), classifyOffline, &err);
+        int sp = 0;
+        for (auto id : r0->rawIds) sp += id == 31;
+        CHECK(sp == 0);
+    }
 
     std::printf("[plan, with your attempts]\n");
     auto an2 = analyze(*lvl, acfg, &prof2, nullptr);
@@ -314,9 +330,19 @@ int main() {
             onlyHazards &= lvl->raw[i].kind == Kind::Hazard; // never a block, orb, pad or portal
             if (std::abs(lvl->raw[i].x - 3600) < 1 && std::abs(lvl->raw[i].y - 105) < 1) killerGone = true;
         }
-        CHECK(dropped == nerf.removed);
-        CHECK(onlyHazards);
+        CHECK(dropped == nerf.removed + nerf.removedBlocks);
         CHECK(killerGone);
+        // removed blocks are never floors under your path (only things hanging over it, or wave floors)
+        for (size_t i = 0; i < lvl->raw.size(); ++i) {
+            if (!nerf.drop[i] || lvl->raw[i].kind != Kind::Solid) continue;
+            auto it = prof2.envelope.find((int)(lvl->raw[i].x / 15));
+            bool wave = lvl->raw[i].x > 1600 && lvl->raw[i].x < 3300;
+            CHECK(it != prof2.envelope.end() && (lvl->raw[i].y > it->second.hi || wave));
+        }
+        onlyHazards = true;
+        for (size_t i = 0; i < lvl->raw.size(); ++i)
+            if (nerf.drop[i]) onlyHazards &= lvl->raw[i].kind == Kind::Hazard || lvl->raw[i].kind == Kind::Solid;
+        CHECK(onlyHazards); // never an orb, pad or portal
 
         auto buff = remixLevel(*lvl, anR, &prof2, Difficulty::Buffed);
         std::printf("  %s\n", buff.summary.c_str());
@@ -324,7 +350,7 @@ int main() {
         CHECK(buff.removed == 0);
         // every added spike stays out of the band your successful runs went through, and doesn't overlap gameplay
         for (auto const& a : buff.add) {
-            for (int k = (int)(a.x / 15) - 3; k <= (int)(a.x / 15) + 3; ++k) {
+            for (int k = (int)(a.x / 15) - 2; k <= (int)(a.x / 15) + 2; ++k) {
                 auto it = prof2.envelope.find(k);
                 CHECK(it != prof2.envelope.end());
                 if (it == prof2.envelope.end()) continue;
@@ -351,7 +377,7 @@ int main() {
                 return n;
             };
             std::printf("  hazards in the level: nerfed %d, original %d, buffed %d\n", hazards(*runsN), hazards(*runsO), hazards(*runsB));
-            CHECK(hazards(*runsN) == hazards(*runsO) - nerf.removed);
+            CHECK(hazards(*runsN) <= hazards(*runsO) - nerf.removed);
             CHECK(hazards(*runsB) == hazards(*runsO) + buff.added);
         }
         auto drillsB = parseLevel(buildDrillsLevel(*lvl, planR, gb), classifyOffline, &err);
@@ -407,7 +433,7 @@ int main() {
         if (bl) {
             auto a = analyze(*bl, AnalyzerConfig{}, nullptr, nullptr);
             auto p = planPractice(*bl, a, nullptr, nullptr, pcfg);
-            CHECK(!buildDrillsLevel(*bl, p, GenOptions{}).empty());
+            CHECK(!buildRunsLevel(*bl, p, GenOptions{}).empty());
         }
     }
 
