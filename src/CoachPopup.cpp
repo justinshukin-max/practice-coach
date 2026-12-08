@@ -1,6 +1,7 @@
 #include "CoachPopup.hpp"
 
 #include "GameBridge.hpp"
+#include "ReportPopup.hpp"
 
 #include <Geode/ui/Notification.hpp>
 
@@ -51,9 +52,9 @@ bool CoachPopup::init(int presetLevelID, GJGameLevel* loaded) {
     auto const center = m_size.width / 2;
 
     auto info = CCLabelBMFont::create(
-        "Paste the ID of the level you want to practice.\n"
-        "The coach downloads it, finds the hardest parts and\n"
-        "builds a practice copy in My Levels.",
+        "Paste the ID of the level you want to practice. The coach\n"
+        "downloads it, finds the hard parts and builds a practice set:\n"
+        "a new Drills level + a Runs level, both in My Levels.",
         "chatFont.fnt");
     info->setScale(.6f);
     info->setAlignment(kCCTextAlignmentCenter);
@@ -101,21 +102,33 @@ bool CoachPopup::init(int presetLevelID, GJGameLevel* loaded) {
     this->updateOptionLabels();
 
     m_status = CCLabelBMFont::create("", "chatFont.fnt");
-    m_status->setScale(.55f);
+    m_status->setScale(.48f);
     m_status->setAlignment(kCCTextAlignmentCenter);
-    m_status->setPosition({center, 72});
+    m_status->setPosition({center, 76});
     m_mainLayer->addChild(m_status);
 
-    m_createBtn = makeButton("Create practice level", this, menu_selector(CoachPopup::onCreate), .7f);
-    m_createBtn->setPosition({center, 30});
+    m_createBtn = makeButton("Create practice set", this, menu_selector(CoachPopup::onCreate), .65f);
+    m_createBtn->setPosition({center - 40, 30});
     m_buttonMenu->addChild(m_createBtn);
 
-    m_openBtn = makeButton("Open it", this, menu_selector(CoachPopup::onOpen), .7f, "GJ_button_02.png");
-    m_openBtn->setPosition({center, 30});
+    auto reportBtn = makeButton("Report", this, menu_selector(CoachPopup::onReport), .6f, "GJ_button_04.png");
+    reportBtn->setPosition({center + 130, 30});
+    m_buttonMenu->addChild(reportBtn);
+
+    m_openBtn = makeButton("Open Drills", this, menu_selector(CoachPopup::onOpen), .65f, "GJ_button_02.png");
+    m_openBtn->setPosition({center - 95, 30});
     m_openBtn->setVisible(false);
     m_buttonMenu->addChild(m_openBtn);
 
+    m_openRunsBtn = makeButton("Open Runs", this, menu_selector(CoachPopup::onOpenRuns), .65f, "GJ_button_02.png");
+    m_openRunsBtn->setPosition({center + 20, 30});
+    m_openRunsBtn->setVisible(false);
+    m_buttonMenu->addChild(m_openRunsBtn);
+
+    int presetID = preset.empty() ? 0 : std::atoi(preset.c_str());
     if (preset.empty()) this->setStatus("Copy a level ID, then press Paste.");
+    else if (presetID > 0 && pcoach::bridge::findPracticeLevel(presetID, pcoach::CoachSession::Role::Runs))
+        this->setStatus("You already have a practice set for this level.\nCreate it again to redesign it with your progress.");
     else this->setStatus("Ready. Press Create when the ID is right.");
     return true;
 }
@@ -179,6 +192,7 @@ void CoachPopup::onCreate(CCObject*) {
         return;
     }
     m_openBtn->setVisible(false);
+    m_openRunsBtn->setVisible(false);
     m_createBtn->setVisible(true);
     this->setBusy(true);
 
@@ -218,7 +232,9 @@ void CoachPopup::releaseDownloadDelegate() {
 void CoachPopup::onTimeout(float) {
     if (!m_busy || m_pendingID == 0) return;
     this->releaseDownloadDelegate();
+    int id = m_pendingID;
     m_pendingID = 0;
+    if (pcoach::bridge::hasOriginal(id)) return this->buildFromCache(id, "", nullptr);
     this->setBusy(false);
     this->setStatus("The servers didn't answer. Check your internet\nand try again.", {255, 120, 120});
 }
@@ -234,6 +250,7 @@ void CoachPopup::levelDownloadFailed(int response) {
     this->unschedule(schedule_selector(CoachPopup::onTimeout));
     int id = m_pendingID;
     m_pendingID = 0;
+    if (pcoach::bridge::hasOriginal(id)) return this->buildFromCache(id, "", nullptr);
     this->setBusy(false);
     this->setStatus(fmt::format("Couldn't download level {} (error {}).\nCheck the ID - deleted or unlisted levels can't be found.", id, response),
                     {255, 120, 120});
@@ -261,85 +278,68 @@ void CoachPopup::levelDownloadFinished(GJGameLevel* level) {
 }
 
 void CoachPopup::process(GJGameLevel* level) {
-    using namespace pcoach;
-    auto fail = [this](std::string const& msg) {
-        this->setBusy(false);
-        this->setStatus(msg, {255, 120, 120});
-    };
     int sourceID = level->m_levelID.value();
-
-    std::string err;
-    auto plain = bridge::decompressLevelString(level->m_levelString, &err);
-    if (!plain) return fail(err);
-
-    auto parsed = parseLevel(*plain, bridge::classify, &err);
-    if (!parsed) return fail(err);
-    if (parsed->platformer) {
-        return fail("This is a platformer level. The coach only works on\nnormal levels that go left to right.");
+    if (level->m_levelString.empty()) {
+        this->setBusy(false);
+        this->setStatus("The server sent no level data.", {255, 120, 120});
+        return;
     }
-
-    AnalyzerConfig cfg;
-    cfg.maxSections = m_sections;
-    cfg.sectionSeconds = static_cast<float>(m_lengthSeconds);
-    cfg.leadSeconds = static_cast<float>(Mod::get()->getSettingValue<double>("lead-seconds"));
-
-    auto rec = bridge::loadRecording(sourceID);
-    auto analysis = analyze(*parsed, cfg, rec.empty() ? nullptr : &rec);
-    if (analysis.sections.empty()) {
-        return fail("The coach didn't find any gameplay to practice\nin this level.");
-    }
-
-    GenOptions gen;
-    gen.addLabels = Mod::get()->getSettingValue<bool>("labels");
-    auto practiceString = buildPracticeLevelString(*parsed, analysis, gen);
-
-    auto glm = GameLevelManager::sharedState();
-    GJGameLevel* created = glm->createNewLevel();
-    if (!created) return fail("GD couldn't create a new level.");
-    // same steps GD uses when you copy a level: song, settings, length, capacity, ...
-    created->copyLevelInfo(level);
-    std::string name = "Practice " + std::string(level->m_levelName);
-    if (name.size() > 20) name.resize(20);
-    created->m_levelName = name;
-    created->m_levelString = bridge::compressLevelString(practiceString);
-    created->m_originalLevel = sourceID;
-    LocalLevelManager::sharedState()->save(false);
-    m_created = created;
-
-    CoachSession session;
-    session.sourceLevelID = sourceID;
-    session.sourceName = level->m_levelName;
-    for (auto const& s : analysis.sections) {
-        session.sections.push_back({s.leadX, s.endX, s.spawnY, s.rank, s.reasons, s.state});
-    }
-    bridge::saveSession(session);
-
-    int recorded = 0;
-    for (auto const& s : analysis.sections) recorded += s.fromRecording ? 1 : 0;
-    std::string hardest;
-    for (size_t i = 0; i < analysis.sections.size(); ++i) {
-        if (analysis.sections[i].rank == 1) {
-            hardest = fmt::format("Hardest: section {} ({})", i + 1, analysis.sections[i].reasons);
-            if (hardest.size() > 60) hardest = hardest.substr(0, 57) + "...";
-        }
-    }
-    this->setBusy(false);
-    m_createBtn->setVisible(false);
-    m_openBtn->setVisible(true);
-    this->setStatus(fmt::format("Made \"{}\" with {} sections.\n{}\n{}", name, analysis.sections.size(), hardest,
-                                recorded > 0 ? "Start positions use your recorded runs." :
-                                               "Tip: play the real level once so start positions are exact."),
-                    {120, 255, 120});
-    Notification::create("Practice level created", NotificationIcon::Success)->show();
+    // keep the level data so the coach can redesign your practice later, even offline
+    pcoach::bridge::cacheOriginal(sourceID, level->m_levelString);
+    this->buildFromCache(sourceID, level->m_levelName, level);
 }
 
-void CoachPopup::onOpen(CCObject*) {
-    if (!m_created) return;
-    Ref<GJGameLevel> level = m_created;
+void CoachPopup::buildFromCache(int id, std::string const& name, GJGameLevel* info) {
+    using namespace pcoach;
+    std::string sourceName = name;
+    if (sourceName.empty()) {
+        if (auto s = bridge::loadSession(id, CoachSession::Role::Runs)) sourceName = s->sourceName;
+        else sourceName = std::to_string(id);
+    }
+    auto res = bridge::buildPracticeSet(id, sourceName, info, bridge::loadDifficulty(id));
+    this->setBusy(false);
+    if (!res.ok) {
+        this->setStatus(res.message, {255, 120, 120});
+        return;
+    }
+    m_lastID = id;
+    m_created = res.drills;
+    m_createdRuns = res.runs;
+    m_createBtn->setVisible(false);
+    m_openBtn->setVisible(res.drills != nullptr);
+    m_openRunsBtn->setVisible(res.runs != nullptr);
+    std::string exact = res.totalStarts == 0 ? "" :
+        res.exactStarts == res.totalStarts ? "All start positions use your real runs." :
+        fmt::format("{}/{} start positions from your runs. Play the real level\nto unlock exact ones and the small pieces.", res.exactStarts, res.totalStarts);
+    this->setStatus(fmt::format("Practice set for \"{}\" ready!\n{}\n{}", sourceName, res.summary, exact), {120, 255, 120});
+    Notification::create("Practice set ready", NotificationIcon::Success)->show();
+}
+
+void CoachPopup::onReport(CCObject*) {
+    auto text = digitsOnly(m_input->getString());
+    int id = text.empty() ? m_lastID : std::atoi(text.c_str());
+    if (id <= 0) {
+        this->setStatus("Enter a level ID first.", {255, 120, 120});
+        return;
+    }
+    if (auto popup = CoachReportPopup::create(id)) popup->show();
+}
+
+void CoachPopup::openLevel(GJGameLevel* lvl) {
+    if (!lvl) return;
+    Ref<GJGameLevel> level = lvl;
     this->onClose(nullptr);
     // 2 = "came from My Levels", so the back button in the level page goes to the right place
     GameManager::sharedState()->m_sceneEnum = 2;
     CCDirector::sharedDirector()->replaceScene(CCTransitionFade::create(.5f, EditLevelLayer::scene(level)));
+}
+
+void CoachPopup::onOpenRuns(CCObject*) {
+    this->openLevel(m_createdRuns);
+}
+
+void CoachPopup::onOpen(CCObject*) {
+    this->openLevel(m_created);
 }
 
 void CoachPopup::onClose(CCObject* sender) {

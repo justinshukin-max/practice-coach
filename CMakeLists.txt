@@ -13,8 +13,14 @@ project(PracticeCoach VERSION 1.0.0)
 add_library(${PROJECT_NAME} SHARED
     src/main.cpp
     src/CoachPopup.cpp
+    src/ReportPopup.cpp
+    src/DifficultyPopup.cpp
     src/GameBridge.cpp
     src/core/Core.cpp
+    src/core/State.cpp
+    src/core/Profile.cpp
+    src/core/Analyze.cpp
+    src/core/Plan.cpp
 )
 
 if (NOT DEFINED ENV{GEODE_SDK})

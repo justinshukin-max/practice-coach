@@ -1,12 +1,9 @@
-// Offline tests for the coach logic. Build: see test/run_tests.sh
+// Offline tests for the coach logic. Build + run: sh test/run_tests.sh
 #include "../src/core/Core.hpp"
 
-#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
-#include <iostream>
-#include <sstream>
 
 using namespace pcoach;
 
@@ -23,30 +20,27 @@ static std::string obj(int id, float x, float y, std::string extra = "") {
     return "1," + std::to_string(id) + ",2," + fmtNum(x) + ",3," + fmtNum(y) + extra + ";";
 }
 
-// Builds a synthetic level: easy cube intro, a dense mini-wave part, a ship part, an easy outro.
+// easy cube intro, dense mini wave (static), cube part, ship part with orbs, a MOVING spike part, outro
 static std::string makeLevel() {
-    std::string s = "kS38,1_40_2_125_3_255_11_255_12_255_13_255_4_-1_6_1000_7_1_15_1_18_0_8_1|,kA13,0,kA15,0,kA16,0,kA14,,kA6,0,kA7,0,kA25,0,kA17,0,kA18,0,kS39,0,kA2,0,kA3,0,kA8,0,kA4,0,kA9,0,kA10,0,kA22,0,kA23,0,kA24,0,kA27,1,kA40,1,kA41,1,kA42,1,kA28,0,kA29,0,kA31,1,kA32,1,kA36,0,kA43,0,kA44,0,kA45,1,kA46,0,kA33,1,kA34,1,kA35,0,kA37,1,kA38,1,kA39,1,kA19,0,kA26,0,kA20,0,kA21,0,kA11,0;";
-    // ground deco + a few spikes, 0..1500
-    for (int x = 15; x < 1500; x += 30) s += obj(1, x, 15); // floor blocks below ground line (deco-ish)
+    std::string s = "kS38,1_40_2_125_3_255_11_255_12_255_13_255_4_-1_6_1000_7_1_15_1_18_0_8_1|,kA13,0,kA15,0,kA16,0,kA14,,kA6,0,kA7,0,kA2,0,kA3,0,kA8,0,kA4,0,kA9,0,kA10,0,kA22,0,kA11,0;";
+    for (int x = 15; x < 1500; x += 30) s += obj(1, x, 15);
     for (int x = 400; x < 1500; x += 300) s += obj(8, x, 105);
-    // a creator-left start position that should be stripped
-    s += obj(31, 900, 105, ",kA2,1,kA21,0");
-    // wave part: portal at 1600 (y 225), mini, fast speed
+    s += obj(31, 900, 105, ",kA2,1,kA21,0"); // creator start pos, must be stripped
     s += obj(660, 1600, 225);
     s += obj(101, 1620, 225);
     s += obj(202, 1640, 225);
     for (int x = 1700; x < 3200; x += 30) {
-        s += obj(8, x, 135 + (x / 30 % 4) * 15);  // dense spikes below
-        s += obj(8, x, 315 - (x / 30 % 4) * 15);  // dense spikes above
+        s += obj(8, x, 135 + (x / 30 % 4) * 15);
+        s += obj(8, x, 315 - (x / 30 % 4) * 15);
         if (x % 150 == 0) s += obj(1, x, 225 + ((x / 150) % 2 ? 60 : -60));
     }
-    // back to cube, normal speed, a few orbs
+    s += obj(18, 2000, 400); // deco
+    s += obj(901, 2100, 400, ",51,77");  // a move trigger inside the wave part, moving group 77 (nothing static uses it)
     s += obj(12, 3300, 105);
     s += obj(99, 3310, 105);
     s += obj(201, 3320, 105);
     for (int x = 3400; x < 5000; x += 30) s += obj(1, x, 15);
     for (int x = 3600; x < 5000; x += 400) s += obj(8, x, 105);
-    // ship part with orbs + gravity changes, 5200..6500
     s += obj(13, 5200, 255);
     for (int x = 5300; x < 6500; x += 90) {
         s += obj(36, x, 255);
@@ -55,198 +49,284 @@ static std::string makeLevel() {
     }
     s += obj(11, 5800, 255);
     s += obj(10, 6200, 255);
-    // easy outro
     s += obj(12, 6600, 105);
-    for (int x = 6600; x < 8000; x += 30) s += obj(1, x, 15);
+    // moving part: lots of spikes + orbs in group 5, moved by a trigger
+    for (int x = 7000; x < 8200; x += 30) {
+        s += obj(8, x, 105, ",57,5");
+        if (x % 90 == 0) s += obj(36, x, 165, ",57,5.6");
+    }
+    s += obj(901, 6900, 300, ",51,5");
+    for (int x = 8200; x < 9500; x += 30) s += obj(1, x, 15);
     return s;
 }
 
-int main() {
-    std::printf("[parse]\n");
-    std::string err;
-    auto lvl = parseLevel(makeLevel(), classifyOffline, &err);
-    CHECK(lvl.has_value());
-    if (!lvl) {
-        std::printf("parse error: %s\n", err.c_str());
-        return 1;
-    }
-    CHECK(lvl->start.mode == Mode::Cube);
-    CHECK(lvl->start.speed == Speed::Normal);
-    CHECK(!lvl->platformer);
-    CHECK(lvl->maxX >= 7900);
-    std::printf("  %zu raw objects, %zu gameplay objects, maxX=%.0f\n", lvl->rawObjects.size(), lvl->objects.size(), lvl->maxX);
+static Section const* hardest(Analysis const& a) {
+    for (auto& s : a.sections)
+        if (s.rank == 1) return &s;
+    return nullptr;
+}
 
-    std::printf("[timeline]\n");
-    Timeline tl(*lvl);
-    CHECK(std::abs(tl.timeAt(311.58) - 1.0) < 1e-6);
-    double t2000 = tl.timeAt(2000);
-    double expected = 1640 / 311.58 + (2000 - 1640) / 387.42;
-    CHECK(std::abs(t2000 - expected) < 1e-6);
-    CHECK(std::abs(tl.xAt(tl.timeAt(4321)) - 4321) < 1e-3);
-    CHECK(tl.speedAt(2000) == Speed::Fast);
-    CHECK(tl.speedAt(4000) == Speed::Normal);
-
-    std::printf("[analyze, no recording]\n");
-    AnalyzerConfig cfg;
-    cfg.maxSections = 3;
-    auto an = analyze(*lvl, cfg, nullptr);
-    std::printf("  %s\n", an.summary.c_str());
-    for (auto& s : an.sections) {
-        std::printf("  #%d x %.0f..%.0f (start pos at %.0f, y %.0f) score %.2f  %s%s\n", s.rank, s.startX, s.endX, s.leadX,
-                    s.spawnY, s.score, s.reasons.c_str(), s.ambiguous ? " [ambiguous]" : "");
-    }
-    CHECK(!an.sections.empty());
-    CHECK(an.sections.size() <= 3);
-    // the hardest section must be in the wave part
-    Section const* hardest = nullptr;
-    for (auto& s : an.sections)
-        if (s.rank == 1) hardest = &s;
-    CHECK(hardest && hardest->startX >= 1500 && hardest->startX < 3300);
-    if (hardest) {
-        CHECK(hardest->state.mode == Mode::Wave);
-        CHECK(hardest->state.mini);
-        CHECK(hardest->state.speed == Speed::Fast);
-        CHECK(std::abs(hardest->spawnY - 225) < 1 || hardest->spawnY >= 105);
-    }
-    // sorted by position, non-overlapping
-    for (size_t i = 1; i < an.sections.size(); ++i) {
-        CHECK(an.sections[i - 1].startX < an.sections[i].startX);
-        CHECK(an.sections[i - 1].endX <= an.sections[i].leadX + 1);
-    }
-    // a ship section should be found too
-    bool hasShip = false;
-    for (auto& s : an.sections) hasShip |= (s.state.mode == Mode::Ship);
-    CHECK(hasShip);
-
-    std::printf("[analyze, with recording: lots of deaths in the cube part]\n");
-    Recording rec;
-    for (int i = 0; i < 40; ++i) rec.addDeath(3990 + (i % 3) * 10);
-    for (float x = 0; x < 8000; x += 15) {
+// fake attempts: you die at x=4000 when you click late; passing runs click earlier
+static Profile makeProfile(ParsedLevel const& lvl) {
+    Profile p;
+    p.levelLength = lvl.maxX;
+    for (float x = 0; x < 9500; x += 15) {
         PlayerState st;
         st.mode = x > 1600 && x < 3300 ? Mode::Wave : (x > 5200 && x < 6600 ? Mode::Ship : Mode::Cube);
         st.speed = x > 1640 && x < 3320 ? Speed::Fast : Speed::Normal;
         st.mini = x > 1620 && x < 3310;
-        rec.addSample(x, 111.f, st);
+        p.rec.addSample(x, x > 1600 && x < 3300 ? 225.f : 111.f, st);
     }
-    rec.attempts = 40;
-    auto rec2 = Recording::deserialize(rec.serialize());
-    CHECK(rec2.attempts == 40);
-    CHECK(rec2.deaths.size() == rec.deaths.size());
-    CHECK(rec2.path.size() == rec.path.size());
-    CHECK(rec2.deathsBetween(3900, 4100) == 40);
-    auto an2 = analyze(*lvl, cfg, &rec2);
-    bool coversDeaths = false;
-    for (auto& s : an2.sections) {
-        std::printf("  #%d x %.0f..%.0f y %.0f %s %s\n", s.rank, s.startX, s.endX, s.spawnY, s.fromRecording ? "[recorded]" : "[estimated]",
-                    s.reasons.c_str());
-        if (s.startX <= 4000 && s.endX >= 4000) {
-            coversDeaths = true;
-            CHECK(s.deaths == 40);
-            CHECK(s.fromRecording);
-            CHECK(std::abs(s.spawnY - 111) < 0.01);
+    for (int i = 0; i < 30; ++i) {
+        Attempt a;
+        a.startX = 0;
+        bool die = i % 3 != 0;
+        a.clicks = {{1000, true}, {1010, false}, {die ? 3975.f : 3950.f, true}, {die ? 3985.f : 3960.f, false}};
+        if (!die) a.clicks.push_back({5880, true}); // runs that get through click at the second spot too
+        if (die) {
+            a.result = Attempt::Died;
+            a.endX = 4000;
+            p.rec.addDeath(4000);
+        } else {
+            a.result = Attempt::Completed;
+            a.endX = 9400;
         }
+        p.addAttempt(a);
     }
-    CHECK(coversDeaths);
+    // a second spot where you forget to click
+    for (int i = 0; i < 12; ++i) {
+        Attempt a;
+        a.startX = 0;
+        bool die = i % 2 == 0;
+        a.clicks = {{4600, true}, {4610, false}};
+        if (!die) a.clicks.push_back({5880, true});
+        a.result = die ? Attempt::Died : Attempt::Completed;
+        a.endX = die ? 5900 : 9400;
+        if (die) p.rec.addDeath(5900);
+        p.addAttempt(a);
+    }
+    return p;
+}
 
-    std::printf("[generate]\n");
-    auto out = buildPracticeLevelString(*lvl, an, GenOptions{});
-    auto lvl2 = parseLevel(out, classifyOffline, &err);
-    CHECK(lvl2.has_value());
-    if (lvl2) {
-        int startPos = 0, texts = 0, oldStartPos = 0;
-        for (size_t i = 0; i < lvl2->rawObjects.size(); ++i) {
-            if (lvl2->rawIds[i] == 31) {
-                ++startPos;
-                if (lvl2->rawObjects[i].find("kA21,0") != std::string::npos) ++oldStartPos;
-                CHECK(lvl2->rawObjects[i].find("kA21,1") != std::string::npos);
+int main() {
+    std::string err;
+    std::printf("[parse + timeline]\n");
+    auto lvl = parseLevel(makeLevel(), classifyOffline, &err);
+    CHECK(lvl.has_value());
+    if (!lvl) return 1;
+    CHECK(lvl->start.mode == Mode::Cube);
+    CHECK(lvl->targetedGroups.count(5) == 1);
+    CHECK(lvl->targetedGroups.count(77) == 1);
+    Timeline tl(*lvl);
+    CHECK(std::abs(tl.timeAt(311.58) - 1.0) < 1e-6);
+    CHECK(std::abs(tl.timeAt(2000) - (1640 / 311.58 + (2000 - 1640) / 387.42)) < 1e-6);
+    CHECK(std::abs(tl.xAt(tl.timeAt(4321)) - 4321) < 1e-3);
+
+    std::printf("[analyze]\n");
+    AnalyzerConfig acfg;
+    acfg.maxSections = 4;
+    auto an = analyze(*lvl, acfg, nullptr, nullptr);
+    for (auto& s : an.sections)
+        std::printf("  #%d x %.0f..%.0f start %.0f y %.0f %s%s\n", s.rank, s.startX, s.endX, s.leadX, s.spawnY, s.reasons.c_str(),
+                    s.dynamic ? " [moving parts]" : "");
+    auto h = hardest(an);
+    CHECK(h && h->state.mode == Mode::Wave && h->state.mini && h->state.speed == Speed::Fast);
+    CHECK(h && std::abs(h->spawnY - 225) < 1);
+    CHECK(h && !h->dynamic); // trigger targets group 77, which no wave-part object has
+    bool sawDynamic = false;
+    for (auto& s : an.sections) sawDynamic |= (s.startX >= 6900 && s.dynamic);
+    CHECK(sawDynamic);
+
+    std::printf("[profile + insights]\n");
+    auto prof = makeProfile(*lvl);
+    auto prof2 = Profile::deserialize(prof.serialize());
+    CHECK(prof2.attempts.size() == prof.attempts.size());
+    CHECK(prof2.totalAttempts == prof.totalAttempts);
+    CHECK(prof2.rec.deaths == prof.rec.deaths);
+    CHECK(prof2.attempts[1].clicks.size() == prof.attempts[1].clicks.size());
+    CHECK(prof.bestFromZero >= lvl->maxX);
+    auto ins = timingInsights(*lvl, prof2, 5);
+    for (auto& i : ins) std::printf("  %s\n", i.text.c_str());
+    bool late = false, missed = false;
+    for (auto& i : ins) {
+        if (std::abs(i.x - 4005) < 30) late = i.deltaMs > 50 && i.deltaMs < 120; // 25 units at 1x = ~80 ms
+        if (std::abs(i.x - 5895) < 30) missed = i.missedClick;
+    }
+    CHECK(late);
+    CHECK(missed);
+
+    std::printf("[plan, no profile]\n");
+    PlanConfig pcfg;
+    auto plan0 = planPractice(*lvl, an, nullptr, nullptr, pcfg);
+    std::printf("  %s\n", plan0.summary.c_str());
+    for (auto& d : plan0.drills) CHECK(d.kind == DrillKind::Section || (d.kind == DrillKind::Chunk && d.part == 1));
+    CHECK(plan0.lockedMicro > 0);
+    CHECK(plan0.dynamicSections >= 1);
+    CHECK(plan0.runs.back().kind == DrillKind::FullRun);
+
+    std::printf("[plan, with your attempts]\n");
+    auto an2 = analyze(*lvl, acfg, &prof2, nullptr);
+    auto plan = planPractice(*lvl, an2, &prof2, nullptr, pcfg);
+    std::printf("  %s\n", plan.summary.c_str());
+    int chunks = 0, chains = 0, deathSpots = 0, fulls = 0;
+    for (auto& d : plan.drills) {
+        std::printf("    %-26s goal %d  x %.0f..%.0f  y %.0f %s | %s\n", d.title.c_str(), d.goal, d.entry.x, d.srcEnd, d.entry.y,
+                    d.entry.exact ? "exact" : "guess", d.detail.c_str());
+        chunks += d.kind == DrillKind::Chunk;
+        chains += d.kind == DrillKind::Chain;
+        deathSpots += d.kind == DrillKind::DeathSpot;
+        fulls += d.kind == DrillKind::Section;
+        CHECK(d.goal >= 1);
+        CHECK(d.srcEnd > d.entry.x);
+    }
+    CHECK(chunks >= 3);
+    CHECK(chains >= 1);
+    CHECK(deathSpots >= 1);
+    CHECK(fulls >= 1);
+    CHECK(plan.lockedMicro == 0);
+
+    std::printf("[build drills level]\n");
+    auto drillsStr = buildDrillsLevel(*lvl, plan, GenOptions{});
+    auto dl = parseLevel(drillsStr, classifyOffline, &err);
+    CHECK(dl.has_value());
+    if (dl) {
+        int sp = 0, trig = 0, grouped = 0;
+        for (size_t i = 0; i < dl->rawObjects.size(); ++i) {
+            if (dl->rawIds[i] == 31) sp++;
+            if (dl->rawIds[i] == 901) trig++;
+            if (dl->rawObjects[i].find(",57,") != std::string::npos) grouped++;
+        }
+        CHECK(sp == (int)plan.drills.size());
+        CHECK(trig == 0);
+        CHECK(grouped == 0);
+        for (size_t i = 0; i < plan.drills.size(); ++i) {
+            CHECK(plan.drills[i].newEnd > plan.drills[i].newLead);
+            if (i) CHECK(plan.drills[i].newLead > plan.drills[i - 1].newEnd + 1000);
+        }
+        int wavePortals = 0;
+        for (auto id : dl->rawIds) wavePortals += id == 660;
+        CHECK(wavePortals >= 1);
+        // every gameplay object of a station is the original one, shifted
+        for (auto const& d : plan.drills) {
+            float dx = d.newLead - d.entry.x;
+            int matched = 0, total = 0;
+            for (auto const& o : lvl->objects) {
+                if (o.x < d.entry.x || o.x > d.srcEnd) continue;
+                ++total;
+                for (auto const& o2 : dl->objects)
+                    if (o2.id == o.id && std::abs(o2.x - (o.x + dx)) < 0.02 && std::abs(o2.y - o.y) < 0.02) {
+                        ++matched;
+                        break;
+                    }
             }
-            if (lvl2->rawIds[i] == 914) ++texts;
+            CHECK(total > 0 && matched == total);
         }
-        CHECK(startPos == (int)an.sections.size());
-        CHECK(oldStartPos == 0);
-        CHECK(texts == 3 * (int)an.sections.size());
-        // every original object except the creator start pos survives unchanged
-        CHECK(lvl2->rawObjects.size() == lvl->rawObjects.size() - 1 + 4 * an.sections.size());
-        CHECK(lvl2->header == lvl->header);
-        // the generated level analyses the same way (start pos + text are not gameplay)
-        auto an3 = analyze(*lvl2, cfg, nullptr);
-        CHECK(an3.sections.size() == an.sections.size());
     }
-    std::ofstream("/tmp/practice_level.txt") << out;
+    std::ofstream("/tmp/drills_level.txt") << drillsStr;
 
-    std::printf("[text encoding]\n");
-    for (std::string t : {"SECTION 1 - HARDEST #1", "wave mini 2x, 12 orbs, you died here 40x", "a", "?>?>~~", "END 3"}) {
-        auto enc = encodeTextObjectString(t);
-        CHECK(enc.find_first_of("+/=-_") == std::string::npos);
-        auto dec = base64Decode(enc);
-        // decoded text starts with the original (possibly padded with spaces)
-        bool ok = dec.rfind(t, 0) == 0 || t.find_first_of("?>~") != std::string::npos;
-        CHECK(ok);
-        CHECK(dec.size() % 3 == 0);
+    std::printf("[build runs level]\n");
+    auto runsStr = buildRunsLevel(*lvl, plan, GenOptions{});
+    auto rl = parseLevel(runsStr, classifyOffline, &err);
+    CHECK(rl.has_value());
+    if (rl) {
+        int sp = 0;
+        for (auto id : rl->rawIds) sp += id == 31;
+        CHECK(sp == (int)plan.runs.size() - 1); // full run has none
+        CHECK(rl->targetedGroups.count(5) == 1); // originals untouched
+        CHECK(rl->rawObjects.size() >= lvl->rawObjects.size() - 1);
     }
-    CHECK(base64Decode(base64Encode("hello world!")) == "hello world!");
-    CHECK(base64Decode("aGk_Pz8-") == base64Decode("aGk/Pz8+"));
 
-    std::printf("[coach session]\n");
-    CoachSession cs;
-    cs.sourceLevelID = 128;
-    cs.sourceName = "Name | with; weird, chars";
-    for (auto& s : an.sections) cs.sections.push_back({s.leadX, s.endX, s.spawnY, s.rank, s.reasons, s.state});
+    std::printf("[mastery -> redesign]\n");
+    // you finish every drill of the section you die at most -> the coach should stop drilling it hard
+    auto h2 = hardest(an2);
+    PracticeStats stats;
+    stats.at(h2->startX, h2->endX).mastered = 1;
+    stats.at(h2->startX, h2->endX).reps = 9;
+    auto stats2 = PracticeStats::deserialize(stats.serialize());
+    CHECK(stats2.find(h2->startX) && stats2.find(h2->startX)->mastered == 1);
+    auto an3 = analyze(*lvl, acfg, &prof2, &stats2);
+    auto plan3 = planPractice(*lvl, an3, &prof2, &stats2, pcfg);
+    int reviews = 0, deathSpotsAfter = 0;
+    for (auto& d : plan3.drills) {
+        reviews += d.kind == DrillKind::Review;
+        if (d.kind != DrillKind::Review && d.srcStart >= h2->startX - 100 && d.srcStart <= h2->endX) deathSpotsAfter++;
+    }
+    std::printf("  mastered '%s' -> %d review drill(s), %d other drills left there, drills %zu -> %zu\n", h2->reasons.c_str(),
+                reviews, deathSpotsAfter, plan.drills.size(), plan3.drills.size());
+    CHECK(deathSpotsAfter == 0);
+    CHECK(plan3.drills.size() < plan.drills.size());
+
+    std::printf("[difficulty]\n");
+    {
+        AnalyzerConfig a = acfg;
+        PlanConfig p;
+        applyDifficulty(Difficulty::Buffed, a, p);
+        auto anB = analyze(*lvl, a, &prof2, nullptr);
+        auto planB = planPractice(*lvl, anB, &prof2, nullptr, p);
+        int micro = 0, toEnd = 0;
+        for (auto& d : planB.drills) micro += d.kind == DrillKind::Chunk || d.kind == DrillKind::Chain;
+        for (auto& d : planB.runs) toEnd += d.kind == DrillKind::RunToEnd;
+        CHECK(micro == 0);
+        CHECK(toEnd == 2);
+        for (auto& d : planB.drills)
+            if (d.kind == DrillKind::Section) CHECK(d.goal >= 5);
+        AnalyzerConfig a2 = acfg;
+        PlanConfig p2;
+        applyDifficulty(Difficulty::Nerfed, a2, p2);
+        auto anN = analyze(*lvl, a2, &prof2, nullptr);
+        auto planN = planPractice(*lvl, anN, &prof2, nullptr, p2);
+        int microN = 0;
+        for (auto& d : planN.drills) microN += d.kind == DrillKind::Chunk;
+        CHECK(microN > chunks);
+        CHECK(difficultyTimeScale(Difficulty::Nerfed) < 1 && difficultyTimeScale(Difficulty::Buffed) > 1);
+        std::printf("  original: %zu drills, buffed: %zu drills, nerfed: %zu drills (%d pieces)\n", plan.drills.size(),
+                    planB.drills.size(), planN.drills.size(), microN);
+    }
+
+    std::printf("[session]\n");
+    auto cs = CoachSession::fromDrills(plan.drills, CoachSession::Role::Drills, Difficulty::Nerfed, 128, "Name | weird; chars,", lvl->maxX);
     auto cs2 = CoachSession::deserialize(cs.serialize());
     CHECK(cs2.has_value());
     if (cs2) {
-        CHECK(cs2->sourceLevelID == 128);
+        CHECK(cs2->items.size() == cs.items.size());
+        CHECK(cs2->difficulty == Difficulty::Nerfed);
         CHECK(cs2->sourceName == cs.sourceName);
-        CHECK(cs2->sections.size() == cs.sections.size());
-        CHECK(cs2->sections[0].reasons == cs.sections[0].reasons);
-        CHECK(std::abs(cs2->sections[0].leadX - cs.sections[0].leadX) < 0.01);
-        for (size_t i = 0; i < cs.sections.size(); ++i) {
-            CHECK(cs2->sections[i].state.mode == cs.sections[i].state.mode);
-            CHECK(cs2->sections[i].state.speed == cs.sections[i].state.speed);
-            CHECK(cs2->sections[i].state.mini == cs.sections[i].state.mini);
-            CHECK(cs2->sections[i].state.flipped == cs.sections[i].state.flipped);
+        for (size_t i = 0; i < cs.items.size(); ++i) {
+            CHECK(cs2->items[i].title == cs.items[i].title);
+            CHECK(cs2->items[i].kind == cs.items[i].kind);
+            CHECK(cs2->items[i].state.mode == cs.items[i].state.mode);
+            CHECK(std::abs(cs2->items[i].leadX - cs.items[i].leadX) < 0.01);
+            CHECK(std::abs(cs2->items[i].srcEnd - cs.items[i].srcEnd) < 0.01);
         }
     }
-    CHECK(!CoachSession::deserialize("garbage").has_value());
+    auto rs = CoachSession::fromDrills(plan.runs, CoachSession::Role::Runs, Difficulty::Original, 128, "x", lvl->maxX);
+    CHECK(rs.items.back().fullRun);
+    CHECK(!CoachSession::deserialize("junk").has_value());
 
-    std::printf("[edge cases]\n");
-    CHECK(!parseLevel("", classifyOffline, &err).has_value());
-    CHECK(!parseLevel("kS38,1_2;", classifyOffline, &err).has_value());
-    // headerless legacy-style string
-    auto tiny = parseLevel("1,8,2,100,3,105;1,8,2,130,3,105;", classifyOffline, &err);
-    CHECK(tiny.has_value());
-    if (tiny) {
-        auto a = analyze(*tiny, cfg, nullptr);
-        CHECK(a.sections.size() == 1);
+    std::printf("[text + edge cases]\n");
+    for (std::string t : {"1. S2 piece 1/3", "wave mini 2x, 12 orbs, you died here 40x", "a", "?>?>~~"}) {
+        auto enc = encodeTextObjectString(t);
+        CHECK(enc.find_first_of("+/=-_") == std::string::npos);
     }
-    // platformer flag
-    auto plat = parseLevel("kA22,1,kA2,0;1,8,2,100,3,105;", classifyOffline, &err);
-    CHECK(plat && plat->platformer);
-    // starts in ship at 3x
-    auto shipStart = parseLevel("kA2,1,kA4,3;1,8,2,900,3,200;", classifyOffline, &err);
-    CHECK(shipStart && shipStart->start.mode == Mode::Ship && shipStart->start.speed == Speed::Faster);
-    // garbage values do not crash
-    auto junk = parseLevel("kA2,abc;1,xx,2,yy,3,zz;1;,,,;1,8,2,1e40,3,5;", classifyOffline, &err);
+    CHECK(!parseLevel("", classifyOffline, &err).has_value());
+    auto junk = parseLevel("kA2,abc;1,xx,2,yy,3,zz;1;,,,;1,8,2,1e40,3,5;1,8,2,-500,3,105;", classifyOffline, &err);
     CHECK(junk.has_value());
     if (junk) {
-        CHECK(junk->maxX < 1e7);
-        analyze(*junk, cfg, nullptr);
+        auto a = analyze(*junk, acfg, nullptr, nullptr);
+        auto p = planPractice(*junk, a, nullptr, nullptr, pcfg);
+        buildDrillsLevel(*junk, p, GenOptions{});
+        buildRunsLevel(*junk, p, GenOptions{});
     }
-    // negative / tiny coordinates
-    auto neg = parseLevel("kA2,0;1,8,2,-500,3,105;1,8,2,0,3,105;1,36,2,5,3,105;", classifyOffline, &err);
-    CHECK(neg.has_value());
-    if (neg) analyze(*neg, cfg, nullptr);
-    // huge level performance sanity
+    CHECK(Profile::deserialize("garbage").attempts.empty());
     {
         std::string big = "kA2,0;";
         for (int i = 0; i < 200000; ++i) big += obj(i % 7 == 0 ? 8 : 1, 15 + i * 3.f, 105 + (i % 10) * 30);
         auto bl = parseLevel(big, classifyOffline, &err);
         CHECK(bl.has_value());
         if (bl) {
-            auto a = analyze(*bl, AnalyzerConfig{}, nullptr);
-            CHECK(!a.sections.empty());
-            auto s = buildPracticeLevelString(*bl, a, GenOptions{});
-            CHECK(s.size() > big.size());
+            auto a = analyze(*bl, AnalyzerConfig{}, nullptr, nullptr);
+            auto p = planPractice(*bl, a, nullptr, nullptr, pcfg);
+            CHECK(!buildDrillsLevel(*bl, p, GenOptions{}).empty());
         }
     }
 

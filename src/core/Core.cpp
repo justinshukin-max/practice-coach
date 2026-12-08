@@ -1,14 +1,14 @@
-#include "Core.hpp"
+#include "Internal.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <numeric>
 #include <set>
-#include <unordered_map>
 
 namespace pcoach {
+
+using namespace detail;
 
 // ---------------------------------------------------------------- small helpers
 
@@ -27,7 +27,7 @@ std::vector<std::string_view> split(std::string_view s, char sep) {
     return out;
 }
 
-static bool parseInt(std::string_view s, int& out) {
+bool detail::parseInt(std::string_view s, int& out) {
     if (s.empty() || s.size() > 15) return false;
     std::string tmp(s);
     char* end = nullptr;
@@ -37,7 +37,7 @@ static bool parseInt(std::string_view s, int& out) {
     return true;
 }
 
-static bool parseFloat(std::string_view s, float& out) {
+bool detail::parseFloat(std::string_view s, float& out) {
     if (s.empty() || s.size() > 40) return false;
     std::string tmp(s);
     char* end = nullptr;
@@ -99,6 +99,25 @@ bool isFlyingMode(Mode m) {
     return m == Mode::Ship || m == Mode::Ufo || m == Mode::Wave || m == Mode::Swing;
 }
 
+
+std::string fmtTime(double seconds) {
+    if (!(seconds >= 0)) seconds = 0;
+    int s = static_cast<int>(seconds);
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%d:%02d", s / 60, s % 60);
+    return buf;
+}
+
+std::string describeState(PlayerState const& st) {
+    std::string s = modeName(st.mode);
+    if (st.mini) s += " mini";
+    if (st.dual) s += " dual";
+    if (st.flipped) s += " upside-down";
+    if (st.mirrored) s += " mirrored";
+    s += std::string(" ") + speedName(st.speed);
+    return s;
+}
+
 // ---------------------------------------------------------------- object table
 
 ObjInfo classifySpecialId(int id, bool& known) {
@@ -134,12 +153,25 @@ ObjInfo classifySpecialId(int id, bool& known) {
         case 36: case 84: case 141: case 1022: case 1330: case 1333: case 1594:
         case 1704: case 1751: case 3004: case 3027:
             return {Kind::Orb, 0};
-        // pads (no click, but timing / position matters)
+        // pads
         case 35: case 67: case 140: case 1332: case 3005:
             return {Kind::Pad, 0};
         case 31: return {Kind::StartPos, 0};
         case 914: return {Kind::Text, 0};
+        // triggers (never copied into drill stations)
+        case 22: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30: case 32: case 33:
+        case 55: case 56: case 57: case 58: case 59: case 104: case 105: case 221: case 717: case 718:
+        case 743: case 744: case 899: case 900: case 901: case 915: case 1006: case 1007: case 1049:
+        case 1268: case 1346: case 1347: case 1520: case 1585: case 1595: case 1611: case 1612: case 1613:
+        case 1615: case 1616: case 1811: case 1812: case 1814: case 1815: case 1817: case 1818: case 1819:
+        case 1912: case 1913: case 1914: case 1915: case 1916: case 1917: case 1931: case 1932: case 1934:
+        case 1935: case 2015: case 2016: case 2062: case 2066: case 2067: case 2068: case 2925: case 2999:
+            return {Kind::Trigger, 0};
         default: break;
+    }
+    // 2.2 trigger ID ranges (shaders, area/enter effects, camera, items, time, sfx, ...)
+    if ((id >= 2899 && id <= 2924) || (id >= 3006 && id <= 3033) || (id >= 3600 && id <= 3699)) {
+        return {Kind::Trigger, 0};
     }
     known = false;
     return {};
@@ -159,7 +191,7 @@ ObjInfo classifyOffline(int id) {
     return {Kind::Deco, 0};
 }
 
-static bool isGameplay(Kind k) {
+bool detail::isGameplay(Kind k) {
     switch (k) {
         case Kind::Solid: case Kind::Hazard: case Kind::Orb: case Kind::Pad:
         case Kind::ModePortal: case Kind::SpeedPortal: case Kind::GravityPortal:
@@ -171,9 +203,13 @@ static bool isGameplay(Kind k) {
     }
 }
 
-static bool isStateEvent(Kind k) {
+bool detail::isStateEvent(Kind k) {
     return k == Kind::ModePortal || k == Kind::SpeedPortal || k == Kind::GravityPortal ||
            k == Kind::SizePortal || k == Kind::MirrorPortal || k == Kind::DualPortal;
+}
+
+bool detail::isCopyable(Kind k) {
+    return isGameplay(k) || k == Kind::Deco || k == Kind::Text;
 }
 
 // ---------------------------------------------------------------- parsing
@@ -188,7 +224,6 @@ std::optional<ParsedLevel> parseLevel(std::string_view plain, Classifier const& 
     ParsedLevel level;
     auto segments = split(plain, ';');
     size_t first = 0;
-    // The first segment is the level settings ("kS38,...,kA2,0,...") unless it is an object ("1,...").
     if (!segments.empty() && !(segments[0].size() > 1 && segments[0][0] == '1' && segments[0][1] == ',')) {
         level.header = std::string(segments[0]);
         first = 1;
@@ -210,34 +245,57 @@ std::optional<ParsedLevel> parseLevel(std::string_view plain, Classifier const& 
 
     level.rawObjects.reserve(segments.size());
     level.rawIds.reserve(segments.size());
+    level.raw.reserve(segments.size());
     for (size_t s = first; s < segments.size(); ++s) {
         auto seg = segments[s];
         if (seg.empty()) continue;
         level.rawObjects.emplace_back(seg);
         auto kv = split(seg, ',');
-        int id = 0;
-        float x = 0, y = 0;
+        RawObj ro;
         bool hasId = false, noTouch = false;
+        ro.groupStart = static_cast<uint32_t>(level.groupPool.size());
         for (size_t i = 0; i + 1 < kv.size(); i += 2) {
             auto key = kv[i];
-            if (key == "1") hasId = parseInt(kv[i + 1], id);
-            else if (key == "2") parseFloat(kv[i + 1], x);
-            else if (key == "3") parseFloat(kv[i + 1], y);
-            else if (key == "121") noTouch = kv[i + 1] == "1"; // "no touch": the player passes through it
+            auto val = kv[i + 1];
+            if (key == "1") hasId = parseInt(val, ro.id);
+            else if (key == "2") parseFloat(val, ro.x);
+            else if (key == "3") parseFloat(val, ro.y);
+            else if (key == "121") noTouch = val == "1"; // "no touch": the player passes through it
+            else if (key == "57") {                     // groups "1.2.3"
+                for (auto g : split(val, '.')) {
+                    int gid = 0;
+                    if (parseInt(g, gid) && gid > 0 && ro.groupCount < 64) {
+                        level.groupPool.push_back(gid);
+                        ro.groupCount++;
+                    }
+                }
+            } else if (key == "51" || key == "71") { // target group(s) of triggers / toggle orbs
+                int gid = 0;
+                if (parseInt(val, gid) && gid > 0) level.targetedGroups.insert(gid);
+            }
         }
-        level.rawIds.push_back(hasId ? id : 0);
-        if (!hasId) continue;
-        level.maxX = std::max(level.maxX, x);
-        auto info = classify(id);
-        if (noTouch && (info.kind == Kind::Solid || info.kind == Kind::Hazard)) continue;
-        if (isGameplay(info.kind)) {
-            level.objects.push_back(Obj{id, x, y, info.kind, info.param});
+        if (!hasId) ro.id = 0;
+        level.rawIds.push_back(ro.id);
+        if (hasId) {
+            level.maxX = std::max(level.maxX, ro.x);
+            auto info = classify(ro.id);
+            if (noTouch && (info.kind == Kind::Solid || info.kind == Kind::Hazard)) info.kind = Kind::Deco;
+            ro.kind = info.kind;
+            if (isGameplay(info.kind)) {
+                level.objects.push_back(Obj{ro.id, ro.x, ro.y, info.kind, info.param,
+                                            static_cast<uint32_t>(level.raw.size())});
+            }
         }
+        level.raw.push_back(ro);
     }
     if (level.rawObjects.empty()) return fail("The level has no objects.");
     std::stable_sort(level.objects.begin(), level.objects.end(), [](Obj const& a, Obj const& b) {
         return a.x < b.x || (a.x == b.x && a.y < b.y);
     });
+    level.rawByX.resize(level.raw.size());
+    for (uint32_t i = 0; i < level.rawByX.size(); ++i) level.rawByX[i] = i;
+    std::stable_sort(level.rawByX.begin(), level.rawByX.end(),
+                     [&](uint32_t a, uint32_t b) { return level.raw[a].x < level.raw[b].x; });
     return level;
 }
 
@@ -277,419 +335,6 @@ Speed Timeline::speedAt(double x) const {
     auto it = std::upper_bound(m_segs.begin(), m_segs.end(), x, [](double v, Seg const& s) { return v < s.x0; });
     auto const& seg = (it == m_segs.begin()) ? m_segs.front() : *(it - 1);
     return seg.speed;
-}
-
-// ---------------------------------------------------------------- state tracking
-
-namespace {
-struct Tracker {
-    PlayerState st;
-    float lastModeY = -1, lastModeX = -1;
-    float lastGravityY = -1, lastGravityX = -1;
-
-    // returns how much this event changed (0 = nothing changed)
-    double apply(Obj const& o) {
-        switch (o.kind) {
-            case Kind::ModePortal: {
-                auto m = static_cast<Mode>(o.param);
-                lastModeY = o.y;
-                lastModeX = o.x;
-                if (m == st.mode) return 0;
-                st.mode = m;
-                return 1.5;
-            }
-            case Kind::SpeedPortal: {
-                auto s = static_cast<Speed>(o.param);
-                if (s == st.speed) return 0;
-                st.speed = s;
-                return 0.8;
-            }
-            case Kind::GravityPortal: {
-                lastGravityY = o.y;
-                lastGravityX = o.x;
-                bool f = o.param == 2 ? !st.flipped : o.param == 1;
-                if (f == st.flipped) return 0;
-                st.flipped = f;
-                return 1.0;
-            }
-            case Kind::SizePortal: {
-                bool m = o.param == 1;
-                if (m == st.mini) return 0;
-                st.mini = m;
-                return 0.6;
-            }
-            case Kind::MirrorPortal: {
-                bool m = o.param == 1;
-                if (m == st.mirrored) return 0;
-                st.mirrored = m;
-                return 1.2;
-            }
-            case Kind::DualPortal: {
-                bool d = o.param == 1;
-                if (d == st.dual) return 0;
-                st.dual = d;
-                return 1.5;
-            }
-            default:
-                return 0;
-        }
-    }
-};
-
-double modeFactor(PlayerState const& st) {
-    double f = 1.0;
-    switch (st.mode) {
-        case Mode::Cube: f = 1.0; break;
-        case Mode::Ship: f = 1.25; break;
-        case Mode::Ball: f = 1.15; break;
-        case Mode::Ufo: f = 1.2; break;
-        case Mode::Wave: f = 1.5; break;
-        case Mode::Robot: f = 1.15; break;
-        case Mode::Spider: f = 1.25; break;
-        case Mode::Swing: f = 1.35; break;
-    }
-    if (st.mini && (st.mode == Mode::Wave || st.mode == Mode::Ship || st.mode == Mode::Swing)) f *= 1.15;
-    if (st.dual) f *= 1.3;
-    if (st.mirrored) f *= 1.1;
-    return f;
-}
-
-Tracker trackerAt(ParsedLevel const& level, float x) {
-    Tracker t;
-    t.st = level.start;
-    for (auto const& o : level.objects) {
-        if (o.x >= x) break;
-        if (isStateEvent(o.kind)) t.apply(o);
-    }
-    return t;
-}
-
-bool overlapsGeometry(std::vector<Obj const*> const& nearby, float x, float y) {
-    for (auto o : nearby) {
-        if (o->kind != Kind::Solid && o->kind != Kind::Hazard) continue;
-        if (std::abs(o->x - x) < 24 && std::abs(o->y - y) < 24) return true;
-    }
-    return false;
-}
-
-// Best guess of where the player is when no recording exists.
-float estimateSpawnY(ParsedLevel const& level, Tracker const& tr, float x) {
-    std::vector<Obj const*> nearby;
-    for (auto const& o : level.objects) {
-        if (o.x < x - 40) continue;
-        if (o.x > x + 40) break;
-        nearby.push_back(&o);
-    }
-    auto freeAbove = [&](float y) {
-        for (int i = 0; i < 300 && overlapsGeometry(nearby, x, y); ++i) y += 30;
-        return y;
-    };
-    if (isFlyingMode(tr.st.mode)) {
-        // GD builds the fly area around the portal that started this mode
-        float y = tr.lastModeY > 0 ? tr.lastModeY : 165.f;
-        if (overlapsGeometry(nearby, x, y)) {
-            // try nearby free spots, closest first
-            for (int d = 30; d <= 150; d += 30) {
-                if (!overlapsGeometry(nearby, x, y + d)) return y + d;
-                if (y - d >= 105 && !overlapsGeometry(nearby, x, y - d)) return y - d;
-            }
-        }
-        return std::max(y, 105.f);
-    }
-    // ground modes: if this mode (or gravity) started recently, the player is near that portal's height
-    float base = 105.f;
-    if (tr.st.flipped && tr.lastGravityY > 0) base = tr.lastGravityY;
-    else if (tr.lastModeY > 0 && x - tr.lastModeX < 3 * 311.58f) base = tr.lastModeY;
-    return freeAbove(std::max(base, 105.f));
-}
-
-std::string describe(PlayerState const& st) {
-    std::string s = modeName(st.mode);
-    if (st.mini) s += " mini";
-    if (st.dual) s += " dual";
-    if (st.flipped) s += " upside-down";
-    if (st.mirrored) s += " mirrored";
-    s += std::string(" ") + speedName(st.speed);
-    return s;
-}
-} // namespace
-
-// ---------------------------------------------------------------- recording
-
-void Recording::addDeath(float x) {
-    if (x < 0) return;
-    deaths[static_cast<int>(x / 30.f)]++;
-}
-
-void Recording::addSample(float x, float y, PlayerState const& st) {
-    if (x < 0) return;
-    path[static_cast<int>(x / 15.f)] = Sample{x, y, st};
-}
-
-std::optional<Recording::Sample> Recording::nearestSample(float x, float maxDist) const {
-    if (path.empty()) return std::nullopt;
-    int key = static_cast<int>(x / 15.f);
-    std::optional<Sample> best;
-    float bestD = maxDist;
-    for (int k = key - 4; k <= key + 4; ++k) {
-        auto it = path.find(k);
-        if (it == path.end()) continue;
-        float d = std::abs(it->second.x - x);
-        if (d <= bestD) {
-            bestD = d;
-            best = it->second;
-        }
-    }
-    return best;
-}
-
-int Recording::deathsBetween(float x0, float x1) const {
-    int total = 0;
-    for (auto it = deaths.lower_bound(static_cast<int>(x0 / 30.f)); it != deaths.end() && it->first * 30.f < x1; ++it) {
-        total += it->second;
-    }
-    return total;
-}
-
-std::string Recording::serialize() const {
-    std::string s = "v1|" + std::to_string(attempts) + "|";
-    bool firstItem = true;
-    for (auto& [k, c] : deaths) {
-        if (!firstItem) s += ',';
-        firstItem = false;
-        s += std::to_string(k) + ":" + std::to_string(c);
-    }
-    s += "|";
-    firstItem = true;
-    for (auto& [k, p] : path) {
-        if (!firstItem) s += ',';
-        firstItem = false;
-        int flags = (p.state.mini ? 1 : 0) | (p.state.flipped ? 2 : 0) | (p.state.mirrored ? 4 : 0) | (p.state.dual ? 8 : 0);
-        s += std::to_string(k) + ":" + fmtNum(p.x) + ":" + fmtNum(p.y) + ":" + std::to_string((int)p.state.mode) + ":" +
-             std::to_string((int)p.state.speed) + ":" + std::to_string(flags);
-    }
-    return s;
-}
-
-Recording Recording::deserialize(std::string_view s) {
-    Recording r;
-    auto parts = split(s, '|');
-    if (parts.size() < 4 || parts[0] != "v1") return r;
-    parseInt(parts[1], r.attempts);
-    if (!parts[2].empty()) {
-        for (auto item : split(parts[2], ',')) {
-            auto kv = split(item, ':');
-            int k = 0, c = 0;
-            if (kv.size() == 2 && parseInt(kv[0], k) && parseInt(kv[1], c)) r.deaths[k] = c;
-        }
-    }
-    if (!parts[3].empty()) {
-        for (auto item : split(parts[3], ',')) {
-            auto f = split(item, ':');
-            if (f.size() != 6) continue;
-            int k = 0, mode = 0, speed = 0, flags = 0;
-            Sample smp;
-            if (!parseInt(f[0], k) || !parseFloat(f[1], smp.x) || !parseFloat(f[2], smp.y) || !parseInt(f[3], mode) ||
-                !parseInt(f[4], speed) || !parseInt(f[5], flags))
-                continue;
-            smp.state.mode = static_cast<Mode>(std::clamp(mode, 0, 7));
-            smp.state.speed = static_cast<Speed>(std::clamp(speed, 0, 4));
-            smp.state.mini = flags & 1;
-            smp.state.flipped = flags & 2;
-            smp.state.mirrored = flags & 4;
-            smp.state.dual = flags & 8;
-            r.path[k] = smp;
-        }
-    }
-    return r;
-}
-
-// ---------------------------------------------------------------- analysis
-
-Analysis analyze(ParsedLevel const& level, AnalyzerConfig const& cfg, Recording const* rec) {
-    Analysis out;
-    Timeline tl(level);
-    float const b = out.bucketSeconds;
-    float endX = level.maxX + 60.f;
-    out.levelSeconds = static_cast<float>(tl.timeAt(endX));
-    if (!std::isfinite(out.levelSeconds) || out.levelSeconds < 0) out.levelSeconds = 0;
-    // cap at 3 hours of level, far beyond anything real, so corrupt data can't explode memory
-    out.levelSeconds = std::min(out.levelSeconds, 3.f * 3600.f);
-    size_t n = std::max<size_t>(1, static_cast<size_t>(std::ceil(out.levelSeconds / b)));
-
-    std::vector<double> orbs(n, 0), pads(n, 0), hazards(n, 0), solids(n, 0), changes(n, 0), factor(n, 1.0), deaths(n, 0);
-    auto bucketOf = [&](double x) {
-        double t = tl.timeAt(x);
-        if (t < 0) t = 0;
-        return std::min(n - 1, static_cast<size_t>(t / b));
-    };
-
-    Tracker tr;
-    tr.st = level.start;
-    for (auto const& o : level.objects) {
-        size_t i = bucketOf(o.x);
-        switch (o.kind) {
-            case Kind::Orb: orbs[i] += 1; break;
-            case Kind::Pad: pads[i] += 1; break;
-            case Kind::Hazard: hazards[i] += 1; break;
-            case Kind::Solid: solids[i] += 1; break;
-            case Kind::Teleport: changes[i] += 0.8; break;
-            default:
-                if (isStateEvent(o.kind)) changes[i] += tr.apply(o);
-                break;
-        }
-    }
-    // state (game mode etc.) at the start of every bucket
-    {
-        Tracker t2;
-        t2.st = level.start;
-        size_t oi = 0;
-        for (size_t i = 0; i < n; ++i) {
-            double x = tl.xAt(i * b);
-            while (oi < level.objects.size() && level.objects[oi].x < x) {
-                if (isStateEvent(level.objects[oi].kind)) t2.apply(level.objects[oi]);
-                ++oi;
-            }
-            factor[i] = modeFactor(t2.st);
-        }
-    }
-    if (rec) {
-        for (auto& [k, c] : rec->deaths) {
-            size_t i = bucketOf(k * 30.0 + 15.0);
-            deaths[i] += c;
-        }
-    }
-
-    out.heat.resize(n);
-    for (size_t i = 0; i < n; ++i) {
-        double raw = orbs[i] * 1.0 + pads[i] * 0.5 + changes[i] + 0.12 * std::min(hazards[i], 25.0) +
-                     0.04 * std::min(solids[i], 40.0);
-        out.heat[i] = static_cast<float>(raw * factor[i] / b);
-    }
-
-    // sliding windows: mean "how much happens" + a big bonus where YOU actually die
-    size_t W = std::max<size_t>(1, static_cast<size_t>(std::lround(cfg.sectionSeconds / b)));
-    W = std::min(W, n);
-    size_t gap = static_cast<size_t>(std::lround(cfg.minGapSeconds / b));
-    std::vector<double> win(n - W + 1, 0), winDeaths(n - W + 1, 0);
-    {
-        double acc = 0;
-        for (size_t i = 0; i < W; ++i) acc += out.heat[i];
-        win[0] = acc / W;
-        for (size_t i = 1; i + W <= n; ++i) {
-            acc += out.heat[i + W - 1] - out.heat[i - 1];
-            win[i] = acc / W;
-        }
-        // deaths count fully in the middle of a window and half at its edges, so the section
-        // ends up centred on the spot where you die instead of ending right after it
-        for (size_t i = 0; i + W <= n; ++i) {
-            double d = 0, half = W / 2.0;
-            for (size_t k = 0; k < W; ++k) {
-                if (deaths[i + k] == 0) continue;
-                double dist = std::abs((k + 0.5) - half) / half; // 0 centre .. 1 edge
-                d += deaths[i + k] * (1.0 - 0.5 * dist);
-            }
-            winDeaths[i] = d;
-        }
-        double maxWinDeaths = *std::max_element(winDeaths.begin(), winDeaths.end());
-        double maxWin = *std::max_element(win.begin(), win.end());
-        if (maxWinDeaths > 0) {
-            // the window where you die the most gets a bonus 1.5x the hardest analysed window
-            double bonus = 1.5 * std::max(maxWin, 1.0);
-            for (size_t i = 0; i < win.size(); ++i) win[i] += bonus * winDeaths[i] / maxWinDeaths;
-        }
-    }
-    std::vector<size_t> order(win.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t c) { return win[a] > win[c]; });
-
-    std::vector<size_t> picked;
-    double best = win.empty() ? 0 : win[order[0]];
-    for (size_t idx : order) {
-        if ((int)picked.size() >= cfg.maxSections) break;
-        if (win[idx] <= 0 || win[idx] < best * 0.2) break;
-        bool clash = false;
-        for (size_t p : picked) {
-            size_t d = idx > p ? idx - p : p - idx;
-            if (d < W + gap) {
-                clash = true;
-                break;
-            }
-        }
-        if (!clash) picked.push_back(idx);
-    }
-
-    int rank = 0;
-    for (size_t idx : picked) {
-        Section sec;
-        sec.rank = ++rank;
-        sec.score = win[idx];
-        sec.startTime = static_cast<float>(idx * b);
-        sec.endTime = static_cast<float>(std::min<double>((idx + W) * b, out.levelSeconds));
-        float leadT = std::max(0.f, sec.startTime - cfg.leadSeconds);
-        sec.startX = static_cast<float>(tl.xAt(sec.startTime));
-        sec.endX = static_cast<float>(std::min<double>(tl.xAt(sec.endTime), endX));
-        sec.leadX = static_cast<float>(tl.xAt(leadT));
-        if (sec.leadX < 0) sec.leadX = 0;
-        // If a portal sits between the start position and the hard part, put the start position just
-        // after it. Otherwise e.g. a cube spawned on the ground could run underneath a wave portal
-        // that is up in the air and never enter the wave part at all.
-        for (auto const& o : level.objects) {
-            if (o.x <= sec.leadX) continue;
-            if (o.x > sec.startX + 60) break;
-            if (isStateEvent(o.kind) || o.kind == Kind::Teleport) sec.leadX = o.x + 20;
-        }
-
-        Tracker t = trackerAt(level, sec.leadX);
-        sec.state = t.st;
-        // conflicting portals right around the start = split or fake paths, state is a guess
-        for (auto const& o : level.objects) {
-            if (o.x < sec.leadX - 60) continue;
-            if (o.x > sec.leadX + 30) break;
-            if (!isStateEvent(o.kind)) continue;
-            for (auto const& o2 : level.objects) {
-                if (o2.x > o.x + 15) break;
-                if (&o2 != &o && o2.kind == o.kind && o2.param != o.param && std::abs(o2.x - o.x) < 15) sec.ambiguous = true;
-            }
-        }
-        std::optional<Recording::Sample> smp;
-        if (rec) smp = rec->nearestSample(sec.leadX, 45.f);
-        if (smp) {
-            sec.fromRecording = true;
-            sec.state = smp->state;
-            sec.spawnY = smp->y;
-            sec.leadX = smp->x;
-        } else {
-            sec.spawnY = estimateSpawnY(level, t, sec.leadX);
-        }
-        if (rec) sec.deaths = rec->deathsBetween(sec.startX, sec.endX);
-
-        // why is it hard?
-        double o = 0, p = 0, c = 0;
-        size_t i0 = idx, i1 = std::min(n, idx + W);
-        for (size_t i = i0; i < i1; ++i) {
-            o += orbs[i];
-            p += pads[i];
-            c += changes[i] > 0 ? 1 : 0;
-        }
-        std::string r = describe(sec.state);
-        auto add = [&](double v, char const* what) {
-            if (v >= 1) r += ", " + std::to_string((int)std::lround(v)) + " " + what;
-        };
-        add(o, "orbs");
-        add(p, "pads");
-        add(c, "portal changes");
-        if (sec.deaths > 0) r += ", you died here " + std::to_string(sec.deaths) + "x";
-        sec.reasons = r;
-        out.sections.push_back(std::move(sec));
-    }
-    std::sort(out.sections.begin(), out.sections.end(), [](Section const& a, Section const& c) { return a.startX < c.startX; });
-
-    char buf[160];
-    std::snprintf(buf, sizeof(buf), "%d sections picked from a %.0f second level%s.", (int)out.sections.size(),
-                  out.levelSeconds, (rec && !rec->empty()) ? " (using your recorded attempts)" : "");
-    out.summary = buf;
-    return out;
 }
 
 // ---------------------------------------------------------------- base64 / text
@@ -772,101 +417,6 @@ std::string encodeTextObjectString(std::string text) {
         enc = base64Encode(text);
     }
     return enc;
-}
-
-// ---------------------------------------------------------------- generation
-
-static std::string startPosString(Section const& s) {
-    std::string out = "1,31,2," + fmtNum(s.leadX) + ",3," + fmtNum(s.spawnY);
-    out += ",kA2," + std::to_string((int)s.state.mode);
-    out += ",kA3," + std::to_string(s.state.mini ? 1 : 0);
-    out += ",kA4," + std::to_string((int)s.state.speed);
-    out += ",kA8," + std::to_string(s.state.dual ? 1 : 0);
-    out += ",kA11," + std::to_string(s.state.flipped ? 1 : 0);
-    out += ",kA63," + std::to_string(s.state.mirrored ? 1 : 0);
-    // disabled, so playing the level normally still starts at the beginning.
-    // The coach picks the start position for you.
-    out += ",kA21,1";
-    return out;
-}
-
-static std::string textString(float x, float y, std::string const& text, float scale) {
-    return "1,914,2," + fmtNum(x) + ",3," + fmtNum(y) + ",32," + fmtNum(scale) + ",31," + encodeTextObjectString(text);
-}
-
-std::string buildPracticeLevelString(ParsedLevel const& level, Analysis const& analysis, GenOptions const& opt) {
-    std::string out;
-    size_t total = level.header.size() + 64;
-    for (auto& r : level.rawObjects) total += r.size() + 1;
-    out.reserve(total + analysis.sections.size() * 400);
-
-    out += level.header;
-    out += ';';
-    for (size_t i = 0; i < level.rawObjects.size(); ++i) {
-        if (opt.stripExistingStartPos && level.rawIds[i] == 31) continue;
-        out += level.rawObjects[i];
-        out += ';';
-    }
-    size_t number = 0;
-    for (auto const& s : analysis.sections) {
-        ++number;
-        out += startPosString(s);
-        out += ';';
-        if (!opt.addLabels) continue;
-        float labelY = s.spawnY + 150;
-        out += textString(s.leadX, labelY, "SECTION " + std::to_string(number) + " - HARDEST #" + std::to_string(s.rank), 0.6f);
-        out += ';';
-        out += textString(s.leadX, labelY - 30, s.reasons, 0.35f);
-        out += ';';
-        out += textString(s.endX, labelY, "END " + std::to_string(number), 0.5f);
-        out += ';';
-    }
-    return out;
-}
-
-// ---------------------------------------------------------------- coach session
-
-std::string CoachSession::serialize() const {
-    std::string s = "v1|" + std::to_string(sourceLevelID) + "|" + base64Encode(sourceName) + "|";
-    bool first = true;
-    for (auto const& e : sections) {
-        if (!first) s += ';';
-        first = false;
-        int flags = (e.state.mini ? 1 : 0) | (e.state.flipped ? 2 : 0) | (e.state.mirrored ? 4 : 0) | (e.state.dual ? 8 : 0);
-        s += fmtNum(e.leadX) + "," + fmtNum(e.endX) + "," + fmtNum(e.spawnY) + "," + std::to_string(e.rank) + "," +
-             base64Encode(e.reasons) + "," + std::to_string((int)e.state.mode) + "," + std::to_string((int)e.state.speed) + "," +
-             std::to_string(flags);
-    }
-    return s;
-}
-
-std::optional<CoachSession> CoachSession::deserialize(std::string_view s) {
-    auto parts = split(s, '|');
-    if (parts.size() != 4 || parts[0] != "v1") return std::nullopt;
-    CoachSession cs;
-    if (!parseInt(parts[1], cs.sourceLevelID)) return std::nullopt;
-    cs.sourceName = base64Decode(parts[2]);
-    if (!parts[3].empty()) {
-        for (auto item : split(parts[3], ';')) {
-            auto f = split(item, ',');
-            if (f.size() != 8) continue;
-            Entry e{};
-            int mode = 0, speed = 0, flags = 0;
-            if (!parseFloat(f[0], e.leadX) || !parseFloat(f[1], e.endX) || !parseFloat(f[2], e.spawnY) || !parseInt(f[3], e.rank) ||
-                !parseInt(f[5], mode) || !parseInt(f[6], speed) || !parseInt(f[7], flags))
-                continue;
-            e.reasons = base64Decode(f[4]);
-            e.state.mode = static_cast<Mode>(std::clamp(mode, 0, 7));
-            e.state.speed = static_cast<Speed>(std::clamp(speed, 0, 4));
-            e.state.mini = flags & 1;
-            e.state.flipped = flags & 2;
-            e.state.mirrored = flags & 4;
-            e.state.dual = flags & 8;
-            cs.sections.push_back(std::move(e));
-        }
-    }
-    if (cs.sections.empty()) return std::nullopt;
-    return cs;
 }
 
 } // namespace pcoach

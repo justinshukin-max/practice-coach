@@ -8,9 +8,9 @@
 	},
 	"id": "local.practice-coach",
 	"name": "Practice Coach",
-	"version": "v1.0.0",
+	"version": "v2.0.0",
 	"developer": "You",
-	"description": "Paste a level ID and get a practice copy with start positions at the hardest parts, plus an in-game coach.",
+	"description": "Paste a level ID: the coach builds a new drill level + a runs level from the hard parts, learns how you play and redesigns your practice.",
 	"dependencies": {
 		"geode.node-ids": {
 			"version": ">=v1.24.0",
@@ -18,9 +18,15 @@
 		}
 	},
 	"settings": {
+		"ask-difficulty": {
+			"type": "bool",
+			"name": "Ask Original / Nerfed / Buffed",
+			"description": "When you press Play on a practice level, ask how you want to practice. Off = use your last choice.",
+			"default": true
+		},
 		"reps-goal": {
 			"type": "int",
-			"name": "Clean runs per section",
+			"name": "Clean runs per drill",
 			"description": "How many clean runs in a row the coach wants before a section counts as done.",
 			"default": 3,
 			"min": 1,
@@ -42,6 +48,32 @@
 			"type": "bool",
 			"name": "Start at section 1",
 			"description": "When you open a practice level, jump straight to its first section.",
+			"default": true
+		},
+		"micro-drills": {
+			"type": "bool",
+			"name": "Small pieces",
+			"description": "Cut hard sections into small pieces and chained pieces (needs your recorded runs for exact start positions).",
+			"default": true
+		},
+		"auto-slow": {
+			"type": "bool",
+			"name": "Slow-mo help",
+			"description": "After many deaths on one drill without a clean run, slow the game down a bit; it speeds back up as you get it clean. Clean runs only count at full speed.",
+			"default": true
+		},
+		"slow-after": {
+			"type": "int",
+			"name": "Slow-mo after deaths",
+			"description": "Deaths in a row on one drill before the coach slows the game down.",
+			"default": 8,
+			"min": 3,
+			"max": 50
+		},
+		"auto-redesign": {
+			"type": "bool",
+			"name": "Auto-redesign",
+			"description": "When you leave a practice level (or after 5+ attempts on the real level), rebuild the practice set from your progress.",
 			"default": true
 		},
 		"lead-seconds": {

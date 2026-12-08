@@ -1,5 +1,6 @@
 #include "GameBridge.hpp"
 
+#include <Geode/utils/file.hpp>
 #include <unordered_map>
 
 using namespace geode::prelude;
@@ -51,8 +52,15 @@ ObjInfo classify(int id) {
             case GameObjectType::TeleportPortal:
                 info.kind = Kind::Teleport;
                 break;
-            default:
+            case GameObjectType::Decoration:
+            case GameObjectType::Collectible:
+            case GameObjectType::SecretCoin:
+            case GameObjectType::UserCoin:
                 info.kind = Kind::Deco;
+                break;
+            // triggers, collision blocks, enter effects, ... - never copied into drill stations
+            default:
+                info.kind = Kind::Other;
                 break;
         }
     } else {
@@ -84,52 +92,6 @@ std::string compressLevelString(std::string const& plain) {
     return ZipUtils::compressString(plain, false, 6, 0);
 }
 
-// ---- saved data
-
-static constexpr size_t MAX_RECORDED_LEVELS = 40;
-
-Recording loadRecording(int levelID) {
-    if (levelID <= 0) return {};
-    auto str = Mod::get()->getSavedValue<std::string>(fmt::format("rec-{}", levelID), "");
-    return Recording::deserialize(str);
-}
-
-void saveRecording(int levelID, Recording const& rec) {
-    if (levelID <= 0) return;
-    auto mod = Mod::get();
-    // keep the list of recorded levels bounded so the save file can't grow forever
-    auto index = mod->getSavedValue<std::string>("rec-index", "");
-    std::vector<std::string> ids;
-    for (auto part : split(index, ',')) {
-        if (!part.empty() && part != std::to_string(levelID)) ids.emplace_back(part);
-    }
-    ids.push_back(std::to_string(levelID));
-    while (ids.size() > MAX_RECORDED_LEVELS) {
-        mod->setSavedValue<std::string>(fmt::format("rec-{}", ids.front()), "");
-        ids.erase(ids.begin());
-    }
-    std::string newIndex;
-    for (auto& id : ids) {
-        if (!newIndex.empty()) newIndex += ',';
-        newIndex += id;
-    }
-    mod->setSavedValue<std::string>("rec-index", newIndex);
-    mod->setSavedValue<std::string>(fmt::format("rec-{}", levelID), rec.serialize());
-}
-
-std::optional<CoachSession> loadSession(int sourceLevelID) {
-    if (sourceLevelID <= 0) return std::nullopt;
-    auto str = Mod::get()->getSavedValue<std::string>(fmt::format("session-{}", sourceLevelID), "");
-    if (str.empty()) return std::nullopt;
-    return CoachSession::deserialize(str);
-}
-
-void saveSession(CoachSession const& session) {
-    Mod::get()->setSavedValue<std::string>(fmt::format("session-{}", session.sourceLevelID), session.serialize());
-}
-
-// ---- live game state
-
 PlayerState stateOf(GJBaseGameLayer* layer, PlayerObject* p) {
     PlayerState st;
     // same order GD itself uses when it creates a start position from the player
@@ -156,16 +118,181 @@ PlayerState stateOf(GJBaseGameLayer* layer, PlayerObject* p) {
     return st;
 }
 
+bool isDrillsLevel(GJGameLevel* level) {
+    return level && level->m_levelType == GJLevelType::Editor && std::string_view(level->m_levelName).starts_with("Drills ");
+}
+
 int recordingIDFor(GJGameLevel* level) {
-    if (!level) return 0;
+    if (!level || isDrillsLevel(level)) return 0;
     int id = level->m_levelID.value();
     if (id > 0) return id;
-    // a local copy (e.g. a practice level made by this mod) shares the recording of the original
+    // a local copy of an online level (the Runs level, or your own copy) has the same layout
     if (level->m_levelType == GJLevelType::Editor) {
         int original = level->m_originalLevel.value();
         if (original > 0) return original;
     }
     return 0;
+}
+
+// ---------------------------------------------------------------- files
+
+static std::optional<std::string> readFile(char const* folder, int id) {
+    auto path = Mod::get()->getSaveDir().join(folder).join(fmt::format("{}.txt", id));
+    auto res = file::readString(path);
+    if (!res) return std::nullopt;
+    return std::move(res).unwrap();
+}
+
+static void writeFile(char const* folder, int id, std::string const& data) {
+    auto dir = Mod::get()->getSaveDir().join(folder);
+    (void)file::createDirectoryAll(dir);
+    auto res = file::writeString(dir.join(fmt::format("{}.txt", id)), data);
+    if (!res) log::error("Couldn't save {}/{}: {}", folder, id, res.unwrapErr());
+}
+
+Profile loadProfile(int levelID) {
+    if (levelID <= 0) return {};
+    if (auto s = readFile("profiles", levelID)) return Profile::deserialize(*s);
+    return {};
+}
+
+void saveProfile(int levelID, Profile const& profile) {
+    if (levelID > 0) writeFile("profiles", levelID, profile.serialize());
+}
+
+PracticeStats loadStats(int levelID) {
+    return PracticeStats::deserialize(Mod::get()->getSavedValue<std::string>(fmt::format("stats-{}", levelID), ""));
+}
+
+void saveStats(int levelID, PracticeStats const& stats) {
+    Mod::get()->setSavedValue<std::string>(fmt::format("stats-{}", levelID), stats.serialize());
+}
+
+static std::string sessionKey(int levelID, CoachSession::Role role) {
+    return fmt::format("session-{}-{}", role == CoachSession::Role::Drills ? "drills" : "runs", levelID);
+}
+
+std::optional<CoachSession> loadSession(int levelID, CoachSession::Role role) {
+    if (levelID <= 0) return std::nullopt;
+    auto s = Mod::get()->getSavedValue<std::string>(sessionKey(levelID, role), "");
+    if (s.empty()) return std::nullopt;
+    return CoachSession::deserialize(s);
+}
+
+void saveSession(CoachSession const& session) {
+    Mod::get()->setSavedValue<std::string>(sessionKey(session.sourceLevelID, session.role), session.serialize());
+}
+
+Difficulty loadDifficulty(int levelID) {
+    int d = Mod::get()->getSavedValue<int>(fmt::format("difficulty-{}", levelID), 0);
+    return static_cast<Difficulty>(std::clamp(d, 0, 2));
+}
+
+void saveDifficulty(int levelID, Difficulty d) {
+    Mod::get()->setSavedValue<int>(fmt::format("difficulty-{}", levelID), static_cast<int>(d));
+}
+
+void cacheOriginal(int levelID, std::string const& levelString) {
+    if (levelID > 0 && !levelString.empty()) writeFile("originals", levelID, levelString);
+}
+
+bool hasOriginal(int levelID) {
+    return readFile("originals", levelID).has_value();
+}
+
+// ---------------------------------------------------------------- practice set
+
+GJGameLevel* findPracticeLevel(int sourceID, CoachSession::Role role) {
+    auto llm = LocalLevelManager::sharedState();
+    if (!llm || !llm->m_localLevels) return nullptr;
+    std::string_view prefix = role == CoachSession::Role::Drills ? "Drills " : "Runs ";
+    for (auto level : CCArrayExt<GJGameLevel*>(llm->m_localLevels)) {
+        if (level && level->m_originalLevel.value() == sourceID && std::string_view(level->m_levelName).starts_with(prefix)) {
+            return level;
+        }
+    }
+    return nullptr;
+}
+
+BuildResult buildPracticeSet(int sourceID, std::string const& sourceName, GJGameLevel* info, Difficulty difficulty) {
+    BuildResult r;
+    auto fail = [&](std::string msg) {
+        r.ok = false;
+        r.message = std::move(msg);
+        return r;
+    };
+    auto raw = readFile("originals", sourceID);
+    if (!raw) return fail("The coach doesn't have this level's data yet.\nOpen the Coach from the level ID again.");
+    std::string err;
+    auto plain = decompressLevelString(*raw, &err);
+    if (!plain) return fail(err);
+    auto parsed = parseLevel(*plain, classify, &err);
+    if (!parsed) return fail(err);
+    if (parsed->platformer) return fail("This is a platformer level. The coach only works on\nnormal levels that go left to right.");
+
+    auto mod = Mod::get();
+    Profile profile = loadProfile(sourceID);
+    if (profile.levelLength <= 0) profile.levelLength = parsed->maxX;
+    PracticeStats stats = loadStats(sourceID);
+
+    AnalyzerConfig ac;
+    ac.maxSections = std::clamp(mod->getSavedValue<int>("popup-sections", 5), 1, 10);
+    ac.sectionSeconds = static_cast<float>(std::clamp(mod->getSavedValue<int>("popup-length", 4), 2, 10));
+    ac.leadSeconds = static_cast<float>(mod->getSettingValue<double>("lead-seconds"));
+    PlanConfig pc;
+    pc.baseGoal = static_cast<int>(mod->getSettingValue<int64_t>("reps-goal"));
+    pc.microDrills = mod->getSettingValue<bool>("micro-drills");
+    applyDifficulty(difficulty, ac, pc);
+
+    Profile const* prof = profile.empty() ? nullptr : &profile;
+    auto analysis = analyze(*parsed, ac, prof, &stats);
+    if (analysis.sections.empty()) return fail("The coach didn't find any gameplay to practice in this level.");
+    auto plan = planPractice(*parsed, analysis, prof, &stats, pc);
+
+    GenOptions gen;
+    gen.addLabels = mod->getSettingValue<bool>("labels");
+    auto drillsStr = buildDrillsLevel(*parsed, plan, gen);
+    auto runsStr = buildRunsLevel(*parsed, plan, gen);
+
+    auto glm = GameLevelManager::sharedState();
+    auto makeOrUpdate = [&](CoachSession::Role role, std::string const& str) -> GJGameLevel* {
+        GJGameLevel* level = findPracticeLevel(sourceID, role);
+        if (!level) {
+            GJGameLevel* from = info ? info : findPracticeLevel(sourceID, role == CoachSession::Role::Drills
+                                                                              ? CoachSession::Role::Runs
+                                                                              : CoachSession::Role::Drills);
+            if (!from) return nullptr;
+            level = glm->createNewLevel();
+            if (!level) return nullptr;
+            // same steps GD uses when you copy a level: song, settings, length, ...
+            level->copyLevelInfo(from);
+            std::string name = (role == CoachSession::Role::Drills ? "Drills " : "Runs ") + sourceName;
+            if (name.size() > 20) name.resize(20);
+            level->m_levelName = name;
+        }
+        level->m_levelString = compressLevelString(str);
+        level->m_originalLevel = sourceID;
+        return level;
+    };
+    if (!drillsStr.empty()) r.drills = makeOrUpdate(CoachSession::Role::Drills, drillsStr);
+    r.runs = makeOrUpdate(CoachSession::Role::Runs, runsStr);
+    if (!r.drills && !r.runs) return fail("GD couldn't create the practice levels.");
+    LocalLevelManager::sharedState()->save(false);
+
+    if (r.drills) saveSession(CoachSession::fromDrills(plan.drills, CoachSession::Role::Drills, difficulty, sourceID, sourceName, parsed->maxX));
+    saveSession(CoachSession::fromDrills(plan.runs, CoachSession::Role::Runs, difficulty, sourceID, sourceName, parsed->maxX));
+    saveDifficulty(sourceID, difficulty);
+    if (profile.levelLength > 0 && !profile.empty()) saveProfile(sourceID, profile);
+
+    r.ok = true;
+    r.drillCount = r.drills ? static_cast<int>(plan.drills.size()) : 0;
+    r.runCount = static_cast<int>(plan.runs.size());
+    for (auto const& d : plan.drills) {
+        r.totalStarts++;
+        r.exactStarts += d.entry.exact ? 1 : 0;
+    }
+    r.summary = plan.summary;
+    return r;
 }
 
 } // namespace pcoach::bridge

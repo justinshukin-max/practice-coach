@@ -1,14 +1,23 @@
 // Practice Coach
-//  1. "Coach" button in My Levels (Create menu) and on any online level's page -> paste ID -> practice level
-//  2. While you play any online level the mod remembers where you die and where you were (for exact start positions)
-//  3. In a practice level it made, an on-screen coach lets you jump between sections, loops the
-//     current section, and counts clean runs until you've got it.
+//  - "Coach" button in My Levels and on any online level's page -> paste ID -> practice set:
+//      "Drills <name>": a brand-new level made of drill stations (small pieces, chained pieces, full sections,
+//                       your death spots), and "Runs <name>": the real level with start positions + full runs.
+//  - Press Play on either: pick Original / Nerfed / Buffed practice.
+//  - While you play (any online level, or the Runs level) the mod learns how you play: where you die,
+//    how far you get, where your icon is and when you click.
+//  - In a practice level the on-screen coach runs the plan: loops, clean-run goals, slow-motion help,
+//    and redesigns the practice set from your progress when you leave.
 #include "CoachPopup.hpp"
+#include "DifficultyPopup.hpp"
 #include "GameBridge.hpp"
+#include "ReportPopup.hpp"
 
 #include <Geode/Geode.hpp>
+#include <Geode/modify/EditLevelLayer.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/LevelBrowserLayer.hpp>
 #include <Geode/modify/LevelInfoLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/ui/Notification.hpp>
 
@@ -20,6 +29,19 @@ static CCMenuItemSpriteExtra* makeCoachButton(CCObject* target, SEL_MenuHandler 
     auto btn = CCMenuItemSpriteExtra::create(spr, target, cb);
     btn->setID("practice-coach-button"_spr);
     return btn;
+}
+
+static void setGameSpeed(float scale) {
+    CCDirector::sharedDirector()->getScheduler()->setTimeScale(scale);
+}
+
+// Practice level made by this mod? Returns the source level ID (0 = no).
+static int coachSourceID(GJGameLevel* level) {
+    if (!level || level->m_levelType != GJLevelType::Editor) return 0;
+    int id = level->m_originalLevel.value();
+    if (id <= 0) return 0;
+    auto role = bridge::isDrillsLevel(level) ? CoachSession::Role::Drills : CoachSession::Role::Runs;
+    return bridge::loadSession(id, role) ? id : 0;
 }
 
 // ------------------------------------------------------------------ My Levels (Create menu)
@@ -77,30 +99,77 @@ class $modify(CoachLevelInfoLayer, LevelInfoLayer) {
     }
 };
 
+// ------------------------------------------------------------------ Play: Original / Nerfed / Buffed?
+
+class $modify(CoachEditLevelLayer, EditLevelLayer) {
+    struct Fields {
+        bool confirmed = false;
+    };
+
+    void onPlay(CCObject* sender) {
+        int id = coachSourceID(m_level);
+        if (id <= 0 || m_fields->confirmed || !Mod::get()->getSettingValue<bool>("ask-difficulty")) {
+            m_fields->confirmed = false;
+            EditLevelLayer::onPlay(sender);
+            return;
+        }
+        Ref<EditLevelLayer> self = this;
+        Ref<CCObject> btn = sender;
+        auto popup = DifficultyPopup::create(bridge::loadDifficulty(id), [self, btn, id](Difficulty d) {
+            auto layer = static_cast<CoachEditLevelLayer*>(self.data());
+            auto session = bridge::loadSession(id, CoachSession::Role::Runs);
+            bool changed = !session || session->difficulty != d;
+            bridge::saveDifficulty(id, d);
+            if (changed && bridge::hasOriginal(id)) {
+                // the plan depends on the difficulty (piece sizes, goals, runs): redesign before you play
+                auto res = bridge::buildPracticeSet(id, session ? session->sourceName : std::to_string(id), nullptr, d);
+                if (!res.ok) Notification::create(res.message, NotificationIcon::Warning)->show();
+            }
+            layer->m_fields->confirmed = true;
+            layer->onPlay(btn);
+        });
+        if (popup) popup->show();
+    }
+};
+
 // ------------------------------------------------------------------ playing
 
 class $modify(CoachPlayLayer, PlayLayer) {
     struct Fields {
-        // recording (any online level, and practice copies of it)
+        // learning how you play (online levels and the Runs level)
         int recID = 0;
-        Recording rec;
+        Profile profile;
+        bool record = false;
         float lastSampleX = -1000.f;
-        int unsavedDeaths = 0;
-        bool recordEnabled = false;
+        Attempt attempt;
+        bool attemptActive = false;
+        int unsavedAttempts = 0;
+        int newAttempts = 0;
 
-        // coach (only in practice levels made by this mod)
+        // coach (practice levels made by this mod)
+        int sourceID = 0;
         std::optional<CoachSession> session;
-        int current = 0;          // index into session->sections
-        int streak = 0;           // clean runs in a row
-        int sectionDeaths = 0;
+        PracticeStats stats;
+        Difficulty difficulty = Difficulty::Original;
+        int current = 0;
+        int streak = 0;          // clean runs in a row
+        int itemDeaths = 0;
+        int deathsSinceClean = 0;
+        float slow = 1.f;        // your own slow-motion on top of the difficulty speed
         bool loop = true;
-        bool pending = false;     // a reset is queued
+        bool pending = false;
         bool started = false;
-        std::vector<Ref<StartPosObject>> levelStartPos; // start positions in the level itself
-        std::map<int, Ref<StartPosObject>> liveStartPos; // ones the coach had to build (fallback)
-        StartPosObject* active = nullptr;                // start position of the section being practiced
-        CCLabelBMFont* label = nullptr;
+        bool masteredSomething = false;
+        bool planDone = false;
+        bool switchOnReset = false; // finished the level on a drill: move on when you replay
+        std::vector<Ref<StartPosObject>> levelStartPos;
+        std::map<int, Ref<StartPosObject>> liveStartPos;
+        StartPosObject* active = nullptr;
+        CCLabelBMFont* title = nullptr;
+        CCLabelBMFont* info = nullptr;
+        CCLabelBMFont* detail = nullptr;
         CCLabelBMFont* loopLabel = nullptr;
+        CCLabelBMFont* speedLabel = nullptr;
     };
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
@@ -110,28 +179,40 @@ class $modify(CoachPlayLayer, PlayLayer) {
         if (!m_isPlatformer && Mod::get()->getSettingValue<bool>("record")) {
             f->recID = bridge::recordingIDFor(level);
             if (f->recID > 0) {
-                f->rec = bridge::loadRecording(f->recID);
-                f->recordEnabled = true;
+                f->profile = bridge::loadProfile(f->recID);
+                f->record = true;
             }
         }
 
-        if (level && level->m_levelType == GJLevelType::Editor && !m_isPlatformer) {
-            f->session = bridge::loadSession(level->m_originalLevel.value());
-            if (f->session) {
-                f->loop = Mod::get()->getSettingValue<bool>("loop-default");
-                this->buildCoachUI();
-            }
+        f->sourceID = m_isPlatformer ? 0 : coachSourceID(level);
+        if (f->sourceID > 0) {
+            auto role = bridge::isDrillsLevel(level) ? CoachSession::Role::Drills : CoachSession::Role::Runs;
+            f->session = bridge::loadSession(f->sourceID, role);
+            f->stats = bridge::loadStats(f->sourceID);
+            f->difficulty = bridge::loadDifficulty(f->sourceID);
+            f->loop = Mod::get()->getSettingValue<bool>("loop-default");
+            if (f->session && !f->session->items.empty()) this->buildCoachUI();
+            else f->session.reset();
         }
         return true;
     }
 
     // ---- coach UI
 
+    bool coachActive() { return m_fields->session.has_value(); }
+
+    CoachSession::Item const& item() { return m_fields->session->items[m_fields->current]; }
+
+    float speedScale() {
+        auto f = m_fields.self();
+        return difficultyTimeScale(f->difficulty) * f->slow;
+    }
+
     void buildCoachUI() {
         auto f = m_fields.self();
         if (!m_uiLayer) return;
-        auto winSize = CCDirector::sharedDirector()->getWinSize();
-        float y = winSize.height - 38;
+        auto win = CCDirector::sharedDirector()->getWinSize();
+        float cx = win.width / 2, y = win.height - 32;
 
         auto menu = CCMenu::create();
         menu->setID("coach-menu"_spr);
@@ -143,55 +224,69 @@ class $modify(CoachPlayLayer, PlayLayer) {
             spr->setScale(.45f);
             if (right) spr->setFlipX(true);
             auto btn = CCMenuItemSpriteExtra::create(spr, this, cb);
-            btn->setPosition({x, y});
+            btn->setPosition({x, y - 8});
             menu->addChild(btn);
         };
-        arrow(false, menu_selector(CoachPlayLayer::onPrevSection), winSize.width / 2 - 125);
-        arrow(true, menu_selector(CoachPlayLayer::onNextSection), winSize.width / 2 + 125);
+        arrow(false, menu_selector(CoachPlayLayer::onPrevItem), cx - 165);
+        arrow(true, menu_selector(CoachPlayLayer::onNextItem), cx + 165);
 
-        f->label = CCLabelBMFont::create("", "bigFont.fnt");
-        f->label->setScale(.32f);
-        f->label->setPosition({winSize.width / 2, y});
-        f->label->setOpacity(220);
-        m_uiLayer->addChild(f->label, 100);
+        auto label = [&](char const* font, float scale, float ly, ccColor3B color) {
+            auto l = CCLabelBMFont::create("", font);
+            l->setScale(scale);
+            l->setColor(color);
+            l->setPosition({cx, ly});
+            m_uiLayer->addChild(l, 100);
+            return l;
+        };
+        f->title = label("bigFont.fnt", .32f, y, {255, 255, 255});
+        f->info = label("chatFont.fnt", .5f, y - 15, {255, 255, 255});
+        f->detail = label("chatFont.fnt", .42f, y - 27, {255, 230, 140});
 
-        f->loopLabel = CCLabelBMFont::create("", "goldFont.fnt");
-        f->loopLabel->setScale(.45f);
-        auto loopBtn = CCMenuItemSpriteExtra::create(f->loopLabel, this, menu_selector(CoachPlayLayer::onToggleLoop));
-        loopBtn->setPosition({winSize.width / 2, y - 16});
-        menu->addChild(loopBtn);
+        auto textButton = [&](CCLabelBMFont*& out, SEL_MenuHandler cb, float x) {
+            out = CCLabelBMFont::create("", "goldFont.fnt");
+            out->setScale(.4f);
+            auto btn = CCMenuItemSpriteExtra::create(out, this, cb);
+            btn->setPosition({x, y - 42});
+            menu->addChild(btn);
+        };
+        textButton(f->loopLabel, menu_selector(CoachPlayLayer::onToggleLoop), cx - 55);
+        textButton(f->speedLabel, menu_selector(CoachPlayLayer::onSpeed), cx + 55);
 
+        setGameSpeed(this->speedScale());
         this->refreshCoachUI();
     }
 
     void refreshCoachUI() {
         auto f = m_fields.self();
-        if (!f->session || !f->label) return;
-        auto const& secs = f->session->sections;
-        auto const& s = secs[f->current];
-        int goal = static_cast<int>(Mod::get()->getSettingValue<int64_t>("reps-goal"));
-        f->label->setString(fmt::format("Section {}/{} (hardest #{})   clean {}/{}   deaths {}", f->current + 1, secs.size(),
-                                        s.rank, f->streak, goal, f->sectionDeaths)
-                                .c_str());
+        if (!coachActive() || !f->title) return;
+        auto const& it = this->item();
+        int n = static_cast<int>(f->session->items.size());
+        f->title->setString(fmt::format("{}/{}  {}", f->current + 1, n, it.title).c_str());
+        std::string speed = fmt::format("{}%", static_cast<int>(std::lround(this->speedScale() * 100)));
+        f->info->setString(fmt::format("clean {}/{}   deaths {}   speed {} ({})", f->streak, it.goal, f->itemDeaths, speed,
+                                       difficultyName(f->difficulty))
+                               .c_str());
+        f->detail->setString(it.detail.c_str());
         f->loopLabel->setString(f->loop ? "Loop: ON" : "Loop: OFF");
-        // CCMenuItemSpriteExtra sizes itself from its sprite once; keep the hit box in sync with the text
-        if (auto btn = typeinfo_cast<CCMenuItemSpriteExtra*>(f->loopLabel->getParent())) {
-            btn->setContentSize(f->loopLabel->getScaledContentSize());
-            f->loopLabel->setPosition(btn->getContentSize() / 2);
+        f->speedLabel->setString(f->slow < 1.f ? fmt::format("Slow-mo {}%", static_cast<int>(std::lround(f->slow * 100))).c_str()
+                                               : "Slow-mo: OFF");
+        // keep the text buttons' hit boxes in sync with their text
+        for (auto l : {f->loopLabel, f->speedLabel}) {
+            if (auto btn = typeinfo_cast<CCMenuItemSpriteExtra*>(l->getParent())) {
+                btn->setContentSize(l->getScaledContentSize());
+                l->setPosition(btn->getContentSize() / 2);
+            }
         }
     }
 
     void addObject(GameObject* object) {
         PlayLayer::addObject(object);
-        // runs during PlayLayer::init (before we know whether this is a coach level), so keep them all;
-        // levels have few start positions so this costs nothing
-        if (object && object->m_objectID == 31) {
-            m_fields->levelStartPos.emplace_back(static_cast<StartPosObject*>(object));
-        }
+        // runs during PlayLayer::init, before we know if this is a coach level; levels have few start positions
+        if (object && object->m_objectID == 31) m_fields->levelStartPos.emplace_back(static_cast<StartPosObject*>(object));
     }
 
     // Same steps GD uses in GJBaseGameLayer::createLiveStartPosObject.
-    StartPosObject* buildLiveStartPos(CoachSession::Entry const& e) {
+    StartPosObject* buildLiveStartPos(CoachSession::Item const& e) {
         auto obj = static_cast<StartPosObject*>(GameObject::createWithKey(31));
         if (!obj) return nullptr;
         obj->firstSetup();
@@ -211,9 +306,8 @@ class $modify(CoachPlayLayer, PlayLayer) {
 
     StartPosObject* startPosFor(int index) {
         auto f = m_fields.self();
-        auto const& e = f->session->sections[index];
-        // 1) the start position this mod put into the level - but only if GD read it back with the
-        //    state the coach expects (guards against a format mismatch)
+        auto const& e = f->session->items[index];
+        // the start position in the level - if GD read it back with the state the coach expects
         for (auto& sp : f->levelStartPos) {
             if (std::abs(sp->getPositionX() - e.leadX) >= 4.f) continue;
             auto st = sp->m_startSettings;
@@ -221,41 +315,44 @@ class $modify(CoachPlayLayer, PlayLayer) {
                            static_cast<int>(st->m_startSpeed) == static_cast<int>(e.state.speed) &&
                            st->m_startMini == e.state.mini && st->m_isFlipped == e.state.flipped;
             if (matches) return sp;
-            log::warn("Level start position at x={} doesn't match the coach's saved state, building one instead", e.leadX);
+            log::warn("Start position at x={} doesn't match the coach's saved state, building one instead", e.leadX);
         }
-        // 2) fallback: build one from what the coach saved
         if (auto it = f->liveStartPos.find(index); it != f->liveStartPos.end()) return it->second;
         auto live = this->buildLiveStartPos(e);
         if (live) f->liveStartPos[index] = live;
         return live;
     }
 
-    void goToSection(int index) {
+    void goToItem(int index) {
         auto f = m_fields.self();
-        if (!f->session || f->session->sections.empty()) return;
-        int n = static_cast<int>(f->session->sections.size());
+        if (!coachActive()) return;
+        int n = static_cast<int>(f->session->items.size());
         index = ((index % n) + n) % n;
-        bool changed = index != f->current;
-        f->current = index;
-        if (changed) {
+        if (index != f->current) {
             f->streak = 0;
-            f->sectionDeaths = 0;
+            f->itemDeaths = 0;
+            f->deathsSinceClean = 0;
         }
-        auto sp = this->startPosFor(index);
-        if (!sp) {
-            Notification::create("Couldn't set up this section's start position", NotificationIcon::Error)->show();
-            this->refreshCoachUI();
-            return;
+        f->current = index;
+        auto const& it = this->item();
+        StartPosObject* sp = nullptr;
+        if (!it.fullRun) {
+            sp = this->startPosFor(index);
+            if (!sp) {
+                Notification::create("Couldn't set up this drill's start position", NotificationIcon::Error)->show();
+                this->refreshCoachUI();
+                return;
+            }
         }
         f->active = sp;
-        // in practice mode a reset would go back to the last checkpoint instead of the section start
-        if (m_isPracticeMode) this->removeAllCheckpoints();
+        if (m_isPracticeMode) this->removeAllCheckpoints(); // otherwise a reset goes to a checkpoint
         this->switchToStartPosObject(sp);
+        setGameSpeed(this->speedScale());
         this->refreshCoachUI();
     }
 
     // never reset in the middle of the game's update loop: do it next frame
-    void queueGoToSection(int index) {
+    void queueGoToItem(int index) {
         auto f = m_fields.self();
         if (f->pending) return;
         f->pending = true;
@@ -264,19 +361,103 @@ class $modify(CoachPlayLayer, PlayLayer) {
             auto pl = static_cast<CoachPlayLayer*>(self.data());
             pl->m_fields->pending = false;
             if (PlayLayer::get() != self.data()) return; // level was closed meanwhile
-            pl->goToSection(index);
+            pl->goToItem(index);
         });
     }
 
-    void onPrevSection(CCObject*) {
-        this->queueGoToSection(m_fields->current - 1);
-    }
-    void onNextSection(CCObject*) {
-        this->queueGoToSection(m_fields->current + 1);
-    }
+    void onPrevItem(CCObject*) { this->queueGoToItem(m_fields->current - 1); }
+    void onNextItem(CCObject*) { this->queueGoToItem(m_fields->current + 1); }
     void onToggleLoop(CCObject*) {
         m_fields->loop = !m_fields->loop;
         this->refreshCoachUI();
+    }
+    void onSpeed(CCObject*) {
+        auto f = m_fields.self();
+        f->slow = f->slow >= 1.f ? .85f : (f->slow > .8f ? .7f : (f->slow > .65f ? .55f : 1.f));
+        setGameSpeed(this->speedScale());
+        this->refreshCoachUI();
+    }
+
+    // fromComplete: the run ended by finishing the level - don't reset during GD's level-complete screen
+    void cleanRun(bool fromComplete = false) {
+        auto f = m_fields.self();
+        auto const& it = this->item();
+        f->deathsSinceClean = 0;
+        if (f->slow < 1.f) {
+            // made it in slow motion: speed back up, it only counts at full speed
+            f->slow = std::min(1.f, f->slow + .15f);
+            if (f->slow > .97f) f->slow = 1.f;
+            setGameSpeed(this->speedScale());
+            Notification::create(fmt::format("Nice! Speeding up to {}%", static_cast<int>(std::lround(this->speedScale() * 100))),
+                                 NotificationIcon::Info)
+                ->show();
+            this->refreshCoachUI();
+            if (!fromComplete) this->queueGoToItem(f->current);
+            return;
+        }
+        f->streak++;
+        f->stats.at(it.srcStart, it.srcEnd).reps++;
+        int next = f->current;
+        if (f->streak >= it.goal) {
+            bool last = f->current + 1 >= static_cast<int>(f->session->items.size());
+            if (it.kind == DrillKind::Section || it.kind == DrillKind::Review) {
+                f->stats.at(it.srcStart, it.srcEnd).mastered++;
+                f->masteredSomething = true;
+            }
+            if (last) {
+                f->planDone = true;
+                Notification::create("Practice plan done! The coach will redesign it when you leave.", NotificationIcon::Success)->show();
+            } else {
+                Notification::create(fmt::format("Done: {} ({} clean in a row)", it.title, f->streak), NotificationIcon::Success)->show();
+            }
+            if (Mod::get()->getSettingValue<bool>("auto-advance") && !last) next = f->current + 1;
+            else f->streak = 0;
+        }
+        if (fromComplete) {
+            // pick it up from the next drill when you replay
+            if (next != f->current) {
+                f->current = next;
+                f->streak = 0;
+                f->itemDeaths = 0;
+                f->switchOnReset = true;
+            }
+            this->refreshCoachUI();
+            return;
+        }
+        this->refreshCoachUI();
+        this->queueGoToItem(next);
+    }
+
+    // ---- learning
+
+    void startAttempt() {
+        auto f = m_fields.self();
+        f->attempt = Attempt{};
+        f->attempt.startX = m_player1->getPositionX();
+        f->attempt.practice = m_isPracticeMode;
+        f->attemptActive = true;
+    }
+
+    void endAttempt(Attempt::Result result) {
+        auto f = m_fields.self();
+        if (!f->attemptActive) return;
+        f->attemptActive = false;
+        if (!f->record) return;
+        f->attempt.endX = m_player1->getPositionX();
+        f->attempt.result = result;
+        if (f->profile.levelLength <= 0) f->profile.levelLength = m_levelLength;
+        f->profile.addAttempt(std::move(f->attempt));
+        f->newAttempts++;
+        if (++f->unsavedAttempts >= 10) {
+            bridge::saveProfile(f->recID, f->profile);
+            f->unsavedAttempts = 0;
+        }
+    }
+
+    void onClick(bool down) {
+        auto f = m_fields.self();
+        if (!f->attemptActive || !m_player1 || f->attempt.clicks.size() >= Profile::MAX_CLICKS) return;
+        f->attempt.clicks.emplace_back(m_player1->getPositionX(), down);
     }
 
     // ---- game hooks
@@ -286,72 +467,148 @@ class $modify(CoachPlayLayer, PlayLayer) {
         auto f = m_fields.self();
         if (!m_player1) return;
 
-        if (f->session && !f->started) {
+        if (coachActive() && !f->started) {
             f->started = true;
-            if (Mod::get()->getSettingValue<bool>("auto-start-section")) this->queueGoToSection(0);
+            if (Mod::get()->getSettingValue<bool>("auto-start-section")) this->queueGoToItem(0);
         }
-
         if (m_player1->m_isDead) return;
         float x = m_player1->getPositionX();
+        if (!f->attemptActive) this->startAttempt();
 
-        if (f->recordEnabled && (x - f->lastSampleX >= 15.f || x < f->lastSampleX)) {
+        if (f->record && (x - f->lastSampleX >= 15.f || x < f->lastSampleX)) {
             f->lastSampleX = x;
-            f->rec.addSample(x, m_player1->getPositionY(), bridge::stateOf(this, m_player1));
+            f->profile.rec.addSample(x, m_player1->getPositionY(), bridge::stateOf(this, m_player1));
         }
 
-        if (f->session && f->loop && !f->pending) {
-            auto const& s = f->session->sections[f->current];
-            bool inThisSection = m_startPosObject && m_startPosObject == f->active;
-            if (inThisSection && x >= s.endX) {
-                f->streak++;
-                int goal = static_cast<int>(Mod::get()->getSettingValue<int64_t>("reps-goal"));
-                int next = f->current;
-                if (f->streak >= goal) {
-                    bool last = f->current + 1 >= static_cast<int>(f->session->sections.size());
-                    Notification::create(last ? fmt::format("Section {} done! That was the last one.", f->current + 1)
-                                              : fmt::format("Section {} done! {} clean runs in a row.", f->current + 1, f->streak),
-                                         NotificationIcon::Success)
-                        ->show();
-                    if (Mod::get()->getSettingValue<bool>("auto-advance") && !last) next = f->current + 1;
-                    else f->streak = 0;
-                }
-                this->refreshCoachUI();
-                this->queueGoToSection(next);
-            }
+        if (coachActive() && f->loop && !f->pending) {
+            auto const& it = this->item();
+            bool inThisItem = m_startPosObject == f->active;
+            if (inThisItem && !it.fullRun && x >= it.endX) this->cleanRun();
         }
+    }
+
+    void resetLevel() {
+        // a restart without dying (or finishing) doesn't count as an attempt
+        m_fields->attemptActive = false;
+        PlayLayer::resetLevel();
+        if (m_fields->switchOnReset) {
+            m_fields->switchOnReset = false;
+            this->queueGoToItem(m_fields->current);
+        }
+    }
+
+    void levelComplete() {
+        this->endAttempt(Attempt::Completed);
+        PlayLayer::levelComplete();
+        if (coachActive() && m_startPosObject == m_fields->active) this->cleanRun(true);
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         bool wasDead = player && player->m_isDead;
         PlayLayer::destroyPlayer(player, object);
         // GD "kills" you with an invisible spike at the start to detect cheats - ignore that one
-        if (!player || object == m_anticheatSpike || wasDead || !player->m_isDead) return;
+        if (!player || object == m_anticheatSpike || wasDead || !player->m_isDead || player != m_player1) return;
 
         auto f = m_fields.self();
         float x = player->getPositionX();
-        if (f->recordEnabled && player == m_player1) {
-            f->rec.addDeath(x);
-            if (++f->unsavedDeaths >= 10) {
-                bridge::saveRecording(f->recID, f->rec);
-                f->unsavedDeaths = 0;
-            }
-        }
-        if (f->session) {
-            auto const& s = f->session->sections[f->current];
-            if (x >= s.leadX - 30 && x <= s.endX + 30) {
+        if (f->record) f->profile.rec.addDeath(x);
+        this->endAttempt(Attempt::Died);
+
+        if (coachActive()) {
+            auto const& it = this->item();
+            if (m_startPosObject == f->active && x >= it.leadX - 30 && x <= it.endX + 30) {
                 f->streak = 0;
-                f->sectionDeaths++;
+                f->itemDeaths++;
+                f->deathsSinceClean++;
+                f->stats.at(it.srcStart, it.srcEnd).deaths++;
+                int slowAfter = static_cast<int>(Mod::get()->getSettingValue<int64_t>("slow-after"));
+                if (Mod::get()->getSettingValue<bool>("auto-slow") && f->difficulty != Difficulty::Buffed &&
+                    f->deathsSinceClean >= slowAfter && f->slow > .6f) {
+                    f->slow = std::max(.55f, f->slow - .15f);
+                    f->deathsSinceClean = 0;
+                    setGameSpeed(this->speedScale());
+                    Notification::create(fmt::format("Slowing down to {}% - get it clean, then speed back up",
+                                                     static_cast<int>(std::lround(this->speedScale() * 100))),
+                                         NotificationIcon::Info)
+                        ->show();
+                }
                 this->refreshCoachUI();
             }
         }
     }
 
+    void saveEverything() {
+        auto f = m_fields.self();
+        if (f->record && f->recID > 0) bridge::saveProfile(f->recID, f->profile);
+        if (f->sourceID > 0) bridge::saveStats(f->sourceID, f->stats);
+    }
+
     void onQuit() {
         auto f = m_fields.self();
-        if (f->recordEnabled) {
-            f->rec.attempts += m_attempts;
-            bridge::saveRecording(f->recID, f->rec);
+        this->saveEverything();
+        setGameSpeed(1.f);
+        // redesign the practice set from what changed: mastered sections drop out, new problem spots come in
+        int id = f->sourceID > 0 ? f->sourceID : 0;
+        if (id <= 0 && f->recID > 0 && f->newAttempts >= 5 && bridge::findPracticeLevel(f->recID, CoachSession::Role::Runs)) {
+            id = f->recID; // played the real level: its practice set can learn from that
+        }
+        bool worth = f->masteredSomething || f->planDone || f->newAttempts >= 5;
+        if (id > 0 && worth && Mod::get()->getSettingValue<bool>("auto-redesign") && bridge::hasOriginal(id)) {
+            Difficulty d = bridge::loadDifficulty(id);
+            std::string name = f->session ? f->session->sourceName : "";
+            if (name.empty()) {
+                if (auto s = bridge::loadSession(id, CoachSession::Role::Runs)) name = s->sourceName;
+            }
+            Loader::get()->queueInMainThread([id, d, name] {
+                auto res = bridge::buildPracticeSet(id, name.empty() ? std::to_string(id) : name, nullptr, d);
+                if (res.ok) Notification::create("Coach redesigned your practice set: " + res.summary, NotificationIcon::Success)->show();
+            });
         }
         PlayLayer::onQuit();
+    }
+
+    void onExit() {
+        // leaving by any other route (closing the game, other mods) - still keep what was learned
+        this->saveEverything();
+        setGameSpeed(1.f);
+        PlayLayer::onExit();
+    }
+};
+
+// clicks, for "how you move": GD routes every jump press/release through here
+class $modify(CoachBaseLayer, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+        if (button != 1 || !isPlayer1) return; // 1 = jump
+        auto pl = PlayLayer::get();
+        if (pl && static_cast<GJBaseGameLayer*>(pl) == this) static_cast<CoachPlayLayer*>(pl)->onClick(down);
+    }
+};
+
+// ------------------------------------------------------------------ pause menu: report
+
+class $modify(CoachPauseLayer, PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+        auto pl = PlayLayer::get();
+        if (!pl) return;
+        int id = bridge::recordingIDFor(pl->m_level);
+        if (id <= 0) id = coachSourceID(pl->m_level);
+        if (id <= 0) return;
+        auto win = CCDirector::sharedDirector()->getWinSize();
+        auto menu = CCMenu::create();
+        menu->setID("coach-report-menu"_spr);
+        menu->setPosition({45, win.height / 2 - 80});
+        auto spr = ButtonSprite::create("Coach\nreport", "goldFont.fnt", "GJ_button_04.png", .5f);
+        auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(CoachPauseLayer::onCoachReport));
+        btn->setTag(id);
+        menu->addChild(btn);
+        this->addChild(menu, 10);
+    }
+
+    void onCoachReport(CCObject* sender) {
+        // save what was learned so far so the report is up to date
+        if (auto pl = PlayLayer::get()) static_cast<CoachPlayLayer*>(pl)->saveEverything();
+        if (auto popup = CoachReportPopup::create(static_cast<CCNode*>(sender)->getTag())) popup->show();
     }
 };

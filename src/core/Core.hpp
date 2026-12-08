@@ -1,9 +1,10 @@
 // Practice Coach - core logic (no Geode / GD dependencies, so it can be unit tested on any PC).
 //
-// Pipeline:
-//   plain level string  --parseLevel-->  ParsedLevel
-//   ParsedLevel (+ optional Recording of your own attempts) --analyze--> Analysis (hard sections)
-//   ParsedLevel + Analysis --buildPracticeLevelString--> new level string with start positions + labels
+//   plain level string --parseLevel--> ParsedLevel
+//   ParsedLevel + Profile (how YOU play it) + PracticeStats (what you've mastered)
+//        --analyze-->        Analysis   (the hard sections, ranked)
+//        --planPractice-->   PracticePlan (drills: micro pieces, chains, full sections, death spots, runs)
+//        --buildDrillsLevel / buildRunsLevel--> two new level strings
 #pragma once
 
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace pcoach {
@@ -21,7 +23,7 @@ enum class Mode : int { Cube = 0, Ship = 1, Ball = 2, Ufo = 3, Wave = 4, Robot =
 enum class Speed : int { Normal = 0, Slow = 1, Fast = 2, Faster = 3, Fastest = 4 };
 
 enum class Kind : uint8_t {
-    Other,
+    Other,  // triggers, collision blocks, anything with no direct gameplay or look
     Deco,
     Solid,
     Hazard,
@@ -44,22 +46,19 @@ struct ObjInfo {
     int param = 0;
 };
 
-// id -> what the object does in gameplay.
 using Classifier = std::function<ObjInfo(int id)>;
 
-// Table of IDs whose exact meaning matters (portals with their target mode/speed, orbs, pads,
-// start positions, text). Sets `known` to false for anything else.
+// IDs whose exact meaning matters (portals + their target, orbs, pads, start pos, text).
 ObjInfo classifySpecialId(int id, bool& known);
-// Special table + a small table of common spikes/saws/blocks; unknown IDs count as decoration.
-// Used by the offline tests. In game the mod asks GD itself what type each object is instead.
+// Special table + common spikes/saws/blocks; unknown IDs = decoration. Used by tests; in game GD is asked.
 ObjInfo classifyOffline(int id);
 
 struct PlayerState {
     Mode mode = Mode::Cube;
     Speed speed = Speed::Normal;
     bool mini = false;
-    bool flipped = false;  // upside-down gravity
-    bool mirrored = false; // mirror portal
+    bool flipped = false;
+    bool mirrored = false;
     bool dual = false;
 };
 
@@ -67,29 +66,41 @@ double unitsPerSecond(Speed s);
 char const* modeName(Mode m);
 char const* speedName(Speed s);
 bool isFlyingMode(Mode m);
+std::string describeState(PlayerState const& st);
 
 struct Obj {
     int id = 0;
     float x = 0, y = 0;
     Kind kind = Kind::Other;
     int param = 0;
+    uint32_t raw = 0; // index into ParsedLevel::raw
+};
+
+struct RawObj {
+    int id = 0;
+    float x = 0, y = 0;
+    Kind kind = Kind::Other;
+    uint32_t groupStart = 0; // into ParsedLevel::groupPool
+    uint16_t groupCount = 0;
 };
 
 struct ParsedLevel {
-    std::string header;                  // level settings segment (kS38,...,kA2,...)
-    std::vector<std::string> rawObjects; // every object string exactly as in the original
-    std::vector<int> rawIds;             // object id per raw object (0 if unparsable)
-    std::vector<Obj> objects;            // gameplay-relevant objects only, sorted by x
+    std::string header;
+    std::vector<std::string> rawObjects; // object strings exactly as in the original
+    std::vector<int> rawIds;
+    std::vector<RawObj> raw;              // parsed info per raw object (same index)
+    std::vector<uint32_t> rawByX;         // raw indices sorted by x
+    std::vector<int> groupPool;
+    std::unordered_set<int> targetedGroups; // groups some trigger / orb acts on (moves, toggles, ...)
+    std::vector<Obj> objects;             // gameplay-relevant objects, sorted by x
     PlayerState start;
     bool platformer = false;
     bool twoPlayer = false;
     float maxX = 0;
 };
 
-// `plain` is the *decompressed* level string. Returns nullopt + error text on failure.
 std::optional<ParsedLevel> parseLevel(std::string_view plain, Classifier const& classify, std::string* error);
 
-// Converts between x position and seconds, following speed portals in order.
 class Timeline {
 public:
     explicit Timeline(ParsedLevel const& level);
@@ -105,14 +116,15 @@ private:
     std::vector<Seg> m_segs;
 };
 
-// What we know about where/how you play the level (recorded by the mod while you play).
+// ---------------------------------------------------------------- you (recorded while you play)
+
 struct Recording {
     struct Sample {
         float x = 0, y = 0;
         PlayerState state;
     };
-    std::map<int, int> deaths;      // key = x / 30 (one block), value = death count
-    std::map<int, Sample> path;     // key = x / 15 (half block), value = latest alive sample
+    std::map<int, int> deaths;  // key = x / 30
+    std::map<int, Sample> path; // key = x / 15, latest alive sample
     int attempts = 0;
 
     bool empty() const { return deaths.empty() && path.empty(); }
@@ -124,69 +136,191 @@ struct Recording {
     int deathsBetween(float x0, float x1) const;
 };
 
+struct Attempt {
+    enum Result : uint8_t { Abandoned = 0, Died = 1, Completed = 2 };
+    float startX = 0, endX = 0;
+    Result result = Abandoned;
+    bool practice = false;
+    std::vector<std::pair<float, bool>> clicks; // (x, pressed) for player 1
+};
+
+struct Profile {
+    Recording rec;
+    std::vector<Attempt> attempts; // newest last, capped
+    int totalAttempts = 0;
+    int fromZeroRuns = 0;
+    float bestFromZero = 0; // furthest x reached starting from the beginning (normal mode)
+    float levelLength = 0;  // max x of the level, for percentages
+
+    static constexpr size_t MAX_ATTEMPTS = 120;
+    static constexpr size_t MAX_CLICKS = 600;
+
+    void addAttempt(Attempt a);
+    bool empty() const { return rec.empty() && attempts.empty(); }
+    std::string serialize() const;
+    static Profile deserialize(std::string_view s);
+};
+
+// "You click ~30 ms late here" - compares your attempts that died at a spot with the ones that got through.
+struct Insight {
+    float x = 0;
+    int deaths = 0;
+    int passN = 0, dieN = 0;
+    float deltaMs = 0; // + = you click later when you die than when you pass
+    bool missedClick = false;
+    bool extraClick = false;
+    std::string text;
+};
+std::vector<Insight> timingInsights(ParsedLevel const& level, Profile const& profile, size_t maxCount);
+
+// What you've practiced and mastered, per section.
+struct SectionStat {
+    int reps = 0;     // clean runs
+    int deaths = 0;   // deaths while practicing
+    int mastered = 0; // how many times you finished all drills of the section
+    float seconds = 0;
+    float startX = 0, endX = 0; // the stretch of the original level this covers
+};
+int sectionKey(float startX);
+struct PracticeStats {
+    std::map<int, SectionStat> sections;
+    SectionStat const* find(float startX) const; // tolerant lookup (+-2 keys)
+    // highest "mastered" count of a mastered stretch covering at least half of [x0, x1]
+    int masteredIn(float x0, float x1) const;
+    SectionStat& at(float startX, float endX);
+    std::string serialize() const;
+    static PracticeStats deserialize(std::string_view s);
+};
+
+// ---------------------------------------------------------------- analysis
+
 struct AnalyzerConfig {
     int maxSections = 5;
-    float sectionSeconds = 4.0f; // length of each practice section
-    float leadSeconds = 1.0f;    // start position this long before the hard part begins
-    float minGapSeconds = 1.0f;  // minimum gap between two sections
+    float sectionSeconds = 4.0f;
+    float leadSeconds = 1.0f;
+    float minGapSeconds = 1.0f;
 };
 
 struct Section {
-    int rank = 0;            // 1 = hardest
-    float leadX = 0;         // where the start position goes
-    float startX = 0;        // where the hard part begins
-    float endX = 0;          // where the section ends (coach loops back here)
-    float startTime = 0;     // seconds from level start
-    float endTime = 0;
-    double score = 0;        // difficulty score (higher = harder)
-    PlayerState state;       // player state at the start position
-    float spawnY = 105;      // y of the start position
-    bool fromRecording = false; // state + y taken from your own recorded run (exact) instead of estimated
-    bool ambiguous = false;  // conflicting portals near the start (fake / split paths)
-    int deaths = 0;          // your recorded deaths inside this section
-    std::string reasons;     // short human readable "why is this hard"
+    int rank = 0;
+    float leadX = 0, startX = 0, endX = 0;
+    float startTime = 0, endTime = 0;
+    double score = 0;
+    PlayerState state;
+    float spawnY = 105;
+    bool fromRecording = false;
+    bool ambiguous = false;
+    bool dynamic = false; // gameplay objects here are moved/toggled by triggers -> can't be cut out
+    int deaths = 0;
+    int mastered = 0;
+    std::string reasons;
 };
 
 struct Analysis {
-    std::vector<Section> sections; // sorted by position in the level
-    std::vector<float> heat;       // difficulty per bucket
+    std::vector<Section> sections; // by position
+    std::vector<float> heat;
     float bucketSeconds = 0.5f;
     float levelSeconds = 0;
     std::string summary;
 };
 
-Analysis analyze(ParsedLevel const& level, AnalyzerConfig const& cfg, Recording const* rec);
+Analysis analyze(ParsedLevel const& level, AnalyzerConfig const& cfg, Profile const* profile, PracticeStats const* stats);
+
+// Player state + y at an arbitrary x: from your recording when possible, otherwise estimated.
+// The x moves to just after any portal between x and untilX, so you start in the right mode.
+struct Entry {
+    float x = 0, y = 105;
+    PlayerState state;
+    bool exact = false;
+    bool ambiguous = false;
+};
+Entry entryAt(ParsedLevel const& level, float x, float untilX, Profile const* profile);
+
+// ---------------------------------------------------------------- practice plan
+
+enum class DrillKind : int { DeathSpot = 0, Chunk = 1, Chain = 2, Section = 3, Review = 4, FullRun = 5, RunToEnd = 6 };
+char const* drillKindName(DrillKind k);
+
+struct Drill {
+    DrillKind kind = DrillKind::Section;
+    int section = -1; // index into Analysis::sections (-1 = whole level)
+    int part = 0, parts = 0;
+    float srcLead = 0, srcStart = 0, srcEnd = 0; // in the original level
+    Entry entry;
+    int goal = 3;
+    std::string title, detail;
+    float newLead = 0, newEnd = 0; // where it ended up in the generated level
+};
+
+// Chosen before you enter a practice level. The level's objects never change (so everything stays
+// possible); the practice does: game speed, drill size, how many clean runs, how much help.
+enum class Difficulty : int { Original = 0, Nerfed = 1, Buffed = 2 };
+char const* difficultyName(Difficulty d);
+float difficultyTimeScale(Difficulty d); // 1.0 / 0.8 / 1.1
+
+struct PlanConfig {
+    Difficulty difficulty = Difficulty::Original;
+    int baseGoal = 3;
+    bool microDrills = true;
+    float chunkSeconds = 1.3f;
+    float chunkStep = 1.0f;
+    float chunkLead = 0.5f;
+    int maxDrills = 40;
+};
+
+struct PracticePlan {
+    std::vector<Drill> drills; // the new drill level
+    std::vector<Drill> runs;   // the runs level (original + start positions)
+    int staticSections = 0, dynamicSections = 0, lockedMicro = 0;
+    std::string summary;
+};
+
+void applyDifficulty(Difficulty d, AnalyzerConfig& analyzer, PlanConfig& plan);
+
+PracticePlan planPractice(ParsedLevel const& level, Analysis const& analysis, Profile const* profile,
+                          PracticeStats const* stats, PlanConfig const& cfg);
 
 struct GenOptions {
     bool stripExistingStartPos = true;
     bool addLabels = true;
 };
 
-// Full original level + one (disabled) start position per section + text labels.
-std::string buildPracticeLevelString(ParsedLevel const& level, Analysis const& analysis, GenOptions const& opt);
+// A brand-new level made only of drill stations (fills in Drill::newLead/newEnd). Empty if nothing to drill.
+std::string buildDrillsLevel(ParsedLevel const& level, PracticePlan& plan, GenOptions const& opt);
+// The original level + a start position for every section (fills in newLead/newEnd).
+std::string buildRunsLevel(ParsedLevel const& level, PracticePlan& plan, GenOptions const& opt);
 
-// Text objects store their text as base64. GD uses the URL-safe alphabet; this pads the text with
-// spaces so the encoding contains no '+', '/', '-', '_' or '=' and therefore reads the same either way.
 std::string encodeTextObjectString(std::string text);
 std::string base64Encode(std::string_view in);
-std::string base64Decode(std::string_view in); // accepts standard and URL-safe alphabets
+std::string base64Decode(std::string_view in);
 
-// Everything the in-game coach needs to know about a generated practice level.
+// What the in-game coach needs for one generated level.
 struct CoachSession {
+    enum class Role : int { Drills = 0, Runs = 1 };
+    struct Item {
+        float leadX = 0, endX = 0, spawnY = 105;
+        PlayerState state;
+        int goal = 3;
+        DrillKind kind = DrillKind::Section;
+        float srcStart = 0, srcEnd = 0; // stretch of the original level (practice stats)
+        bool fullRun = false;
+        std::string title, detail;
+    };
+    Role role = Role::Drills;
+    Difficulty difficulty = Difficulty::Original;
     int sourceLevelID = 0;
     std::string sourceName;
-    struct Entry {
-        float leadX, endX, spawnY;
-        int rank;
-        std::string reasons;
-        PlayerState state; // lets the coach rebuild the start position if the level's one is missing
-    };
-    std::vector<Entry> sections;
+    float levelLength = 0;
+    std::vector<Item> items;
+
+    static CoachSession fromDrills(std::vector<Drill> const& drills, Role role, Difficulty difficulty, int sourceID,
+                                   std::string const& name, float levelLength);
     std::string serialize() const;
     static std::optional<CoachSession> deserialize(std::string_view s);
 };
 
 std::string fmtNum(double v);
+std::string fmtTime(double seconds);
 std::vector<std::string_view> split(std::string_view s, char sep);
 
 } // namespace pcoach

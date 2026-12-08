@@ -1,50 +1,47 @@
 # Practice Coach (Geode mod for Geometry Dash 2.2091)
 
-Paste a level ID and the coach downloads that level from the GD servers, finds its hardest parts and
-builds a practice copy in **My Levels**. When you play the copy, an on-screen coach drops you at a hard
-section, loops it, and counts your clean runs.
+Paste a level ID: the coach downloads the level, builds a new drill level and a runs level from its hard
+parts, learns how you play and keeps redesigning your practice as you improve.
 
 Built for **Geometry Dash 2.2091** with **Geode 6.1.0**, the current versions as of December 2026.
 
 ## How you use it
 
-1. Copy a level ID (for example from a YouTube description or the level's page).
-2. In GD go to **Create → My Levels** (the screen with the *New* button) and press **Coach**.
-   There's also a **Coach** button on any online level's page.
-3. The ID is pasted for you if it's on your clipboard. Otherwise press **Paste**. Choose how many sections
-   (1–10) and how long each one is (2–10 s), then press **Create practice level**.
-4. The mod downloads the level (the same way the game does when you open a level), studies it and
-   creates **"Practice &lt;name&gt;"** in My Levels. Press **Open it**.
-5. Press **Play** on that level (not the editor's playtest). At the top of the screen:
-   - **◀ ▶** switch between sections
-   - **Loop: ON/OFF** — when you reach the end of a section you're sent back to its start
-   - `clean 2/3` counts runs in a row without dying. At the goal (3 by default) the coach congratulates
-     you and moves to the next section.
+1. Copy a level ID. In GD go to **Create → My Levels → Coach** (or press **Coach** on any online level's page).
+2. Press **Create practice set**. The mod downloads the level and makes two levels in My Levels:
+   - **Drills <name>**: a brand-new level built from drill stations, one after another:
+     *your death spot* (once you've played) → *small pieces* → *pieces chained together* → *full section*.
+     Sections where triggers move the blocks can't be cut out, so they're practiced in Runs instead.
+   - **Runs <name>**: the real level with a start position at every hard part, plus *hardest part to the
+     end* and a *full run from 0%*.
+3. Press **Play** and pick how to practice:
+   | | Game speed | Drills | Clean runs needed | Slow-mo help |
+   |---|---|---|---|---|
+   | **Nerfed** | 80% | smaller pieces, longer run-up | one fewer | yes |
+   | **Original** | 100% | normal | normal (3) | yes |
+   | **Buffed** | 110% | full sections only, longer, short run-up, 2× "to the end" | two more | no |
 
-You can open the practice level in the editor like any level. Each section has a start position, a
-"SECTION n – HARDEST #k" label with the reasons it's hard, and an "END n" label.
+   The level's blocks are never changed, so everything stays possible.
+4. The coach bar at the top shows the drill, your clean runs, your deaths and the game speed.
+   **◀ ▶** switch drills, **Loop** restarts the drill when you reach its end, and **Slow-mo** cycles
+   100 / 85 / 70 / 55%. Clean runs only count at full speed. After 8 deaths in a row on one drill the
+   coach slows things down for you, and speeds back up as you get it clean.
 
-## What the "bot" actually does
+## How the coach learns you
 
-It's a rule-based coach, not an online AI, so it works offline, costs nothing and gives the same result
-every time.
-
-- **Reads the whole level.** It works out the timing from the speed portals, and tracks game mode, mini,
-  gravity, mirror and dual from the portals. It asks GD itself whether each object is a block, a spike, an
-  orb, a pad and so on.
-- **Scores every half second** by how much happens: orbs and clicks, pads, portal changes, spikes and
-  blocks. Harder modes weigh more (wave > swing > ship and spider > UFO > ball and robot > cube), and so do
-  mini, dual and mirror.
-- **Picks the hardest non-overlapping stretches.** Each start position goes about 1 s before the hard
-  part (setting *Run-up time*). If a portal is in that gap, it goes right after the portal, so you start in
-  the correct mode.
-- **Learns from you.** While you play any online level (normal or practice mode), the mod remembers where
-  you die and where your icon was. Next time you make a practice level for that level:
-  - the parts where *you* die most are ranked highest
-  - start positions use your real height, mode, speed and gravity at that point, not an estimate
-- **Copies everything else untouched.** Every original object stays in place, so the gameplay is exactly
-  the real level's. Only start positions and labels are added; start positions the creator left in the
-  level are removed.
+- **Where you die and how far you get**: every attempt on the real level (normal or practice mode) and
+  in the Runs level is recorded, including your best run from 0%.
+- **How you move**: where your icon is (mode, speed, gravity, height) all through the level. Start
+  positions use it, so small pieces in the middle of a section start you exactly where you really are.
+- **How you click**: it compares the attempts that died at a spot with the ones that got through, and
+  tells you things like *"62%: when you die you click ~40 ms later than in runs that make it"* or
+  *"you often don't click here when you die"*. These tips show up on the drills and in the report.
+- **Redesign**: when you leave a practice level (or after 5+ attempts on the real level), the practice
+  set is rebuilt. Mastered sections drop out (they come back as a short review only if they're still the
+  hardest), spots where you die more get extra drills and more clean runs, and newly unlocked small pieces
+  appear.
+- **Coach report** (pause menu or the Coach popup): attempts, best from 0%, a where-you-die chart, practice
+  totals and timing tips.
 
 ## Building / installing
 
@@ -66,7 +63,11 @@ The **Node IDs** mod is optional. With it, the Coach button sits neatly next to 
 ## Settings (Geode → Practice Coach → settings)
 | Setting | Default | |
 |---|---|---|
-| Clean runs per section | 3 | clean runs in a row before a section counts as done |
+| Ask Original / Nerfed / Buffed | on | ask when you press Play on a practice level |
+| Clean runs per drill | 3 | clean runs in a row before a drill counts as done |
+| Small pieces | on | cut sections into pieces and chains |
+| Slow-mo help / after deaths | on / 8 | slow down when you're stuck on a drill |
+| Auto-redesign | on | rebuild the practice set from your progress |
 | Auto-advance | on | go to the next section when one is done |
 | Loop sections | on | restart a section when you reach its end |
 | Start at section 1 | on | jump to section 1 when the practice level opens |
@@ -77,21 +78,25 @@ The **Node IDs** mod is optional. With it, the Coach button sits neatly next to 
 ## Good to know
 - **Platformer levels aren't supported.** The coach needs a level that goes left to right.
 - **Start positions are exact once you've played the real level** past that point. Before that they're
-  estimates; the popup says which kind you got. If one is off, play the original level once and make the
-  practice level again.
+  estimates, and small pieces in the middle of a section stay locked until you have. The set redesigns
+  itself after you play, or press Create again.
 - **Split paths and fake portals:** when two different portals sit at the same spot, the coach can't know
   which one you take. Your recording fixes this as well.
 - **Triggers before a start position:** like any start position, GD decides what moved or changed color
   before that point. That's the game's behavior, the same as with start positions you place yourself.
 - **The coach runs in Play, not in the editor's playtest.** It also works on your own copies of the
-  same level, as long as you made a practice level for it at least once.
-- **Don't upload the practice copy.** It's someone else's level.
+  same level, as long as you made a practice set for it at least once.
+- **Drill stations show the level's blocks and decorations but not its triggers**, so colors and effects
+  look plainer there. The gameplay is identical, which is why sections with moving blocks only go in Runs.
+- **Slow-mo** slows the game, not the music.
+- **Don't upload the practice levels.** They're someone else's level.
 
 ## For tinkerers
-- `src/core/` holds the coach logic. It has no GD dependencies, and `test/run_tests.sh` tests it on any PC.
-- `src/GameBridge.cpp` connects to GD: object types, unpacking and packing level data, and saved data.
-- `src/CoachPopup.cpp` is the paste-ID popup and download. `src/main.cpp` has the buttons and the in-game
-  coach.
+- `src/core/` holds the coach logic (parsing, analysis, profile and timing tips, practice planning, level
+  building). It has no GD dependencies, and `test/run_tests.sh` tests it on any PC.
+- `src/GameBridge.cpp` connects to GD: object types, level data, saved data, building the practice set.
+- `src/CoachPopup.cpp` (paste ID), `src/DifficultyPopup.cpp` (Original / Nerfed / Buffed),
+  `src/ReportPopup.cpp` (report), and `src/main.cpp` (buttons, in-game coach, recording).
 
 The Geode team doesn't accept mods written mostly by AI on its official mod index, so this one is for your
 own use. You can build it, use it and share it with friends.

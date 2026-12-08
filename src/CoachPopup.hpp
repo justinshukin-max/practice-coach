@@ -25,6 +25,9 @@ protected:
     void onPaste(cocos2d::CCObject*);
     void onCreate(cocos2d::CCObject*);
     void onOpen(cocos2d::CCObject*);
+    void onOpenRuns(cocos2d::CCObject*);
+    void onReport(cocos2d::CCObject*);
+    void openLevel(GJGameLevel* level);
     void onSectionsDown(cocos2d::CCObject*);
     void onSectionsUp(cocos2d::CCObject*);
     void onLengthDown(cocos2d::CCObject*);
@@ -36,6 +39,7 @@ protected:
     void updateOptionLabels();
     void releaseDownloadDelegate();
     void process(GJGameLevel* level);
+    void buildFromCache(int id, std::string const& name, GJGameLevel* info);
 
     geode::TextInput* m_input = nullptr;
     cocos2d::CCLabelBMFont* m_status = nullptr;
@@ -43,6 +47,7 @@ protected:
     cocos2d::CCLabelBMFont* m_lengthLabel = nullptr;
     CCMenuItemSpriteExtra* m_createBtn = nullptr;
     CCMenuItemSpriteExtra* m_openBtn = nullptr;
+    CCMenuItemSpriteExtra* m_openRunsBtn = nullptr;
 
     int m_pendingID = 0;
     LevelDownloadDelegate* m_prevDelegate = nullptr;
@@ -51,4 +56,6 @@ protected:
     int m_lengthSeconds = 4;
     bool m_busy = false;
     geode::Ref<GJGameLevel> m_created = nullptr;
+    geode::Ref<GJGameLevel> m_createdRuns = nullptr;
+    int m_lastID = 0;
 };
