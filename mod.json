@@ -1,0 +1,68 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091",
+		"android": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
+	},
+	"id": "local.practice-coach",
+	"name": "Practice Coach",
+	"version": "v1.0.0",
+	"developer": "You",
+	"description": "Paste a level ID and get a practice copy with start positions at the hardest parts, plus an in-game coach.",
+	"dependencies": {
+		"geode.node-ids": {
+			"version": ">=v1.24.0",
+			"required": false
+		}
+	},
+	"settings": {
+		"reps-goal": {
+			"type": "int",
+			"name": "Clean runs per section",
+			"description": "How many clean runs in a row the coach wants before a section counts as done.",
+			"default": 3,
+			"min": 1,
+			"max": 20
+		},
+		"auto-advance": {
+			"type": "bool",
+			"name": "Auto-advance",
+			"description": "Move to the next section automatically once a section is done.",
+			"default": true
+		},
+		"loop-default": {
+			"type": "bool",
+			"name": "Loop sections",
+			"description": "When you reach the end of a section, restart it (you can toggle this in-game).",
+			"default": true
+		},
+		"auto-start-section": {
+			"type": "bool",
+			"name": "Start at section 1",
+			"description": "When you open a practice level, jump straight to its first section.",
+			"default": true
+		},
+		"lead-seconds": {
+			"type": "float",
+			"name": "Run-up time (seconds)",
+			"description": "Start positions are placed this long before the hard part so you can get ready.",
+			"default": 1.0,
+			"min": 0.0,
+			"max": 3.0
+		},
+		"labels": {
+			"type": "bool",
+			"name": "Section labels",
+			"description": "Put SECTION / END text in the practice level.",
+			"default": true
+		},
+		"record": {
+			"type": "bool",
+			"name": "Learn from my attempts",
+			"description": "Remember where you die and where you were while playing levels, so the coach can target your weak spots and place start positions exactly.",
+			"default": true
+		}
+	}
+}
