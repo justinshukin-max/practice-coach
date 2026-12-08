@@ -14,14 +14,16 @@ Built for **Geometry Dash 2.2091** with **Geode 6.1.0**, the current versions as
      Sections where triggers move the blocks can't be cut out, so they're practiced in Runs instead.
    - **Runs <name>**: the real level with a start position at every hard part, plus *hardest part to the
      end* and a *full run from 0%*.
-3. Press **Play** and pick how to practice:
-   | | Game speed | Drills | Clean runs needed | Slow-mo help |
-   |---|---|---|---|---|
-   | **Nerfed** | 80% | smaller pieces, longer run-up | one fewer | yes |
-   | **Original** | 100% | normal | normal (3) | yes |
-   | **Buffed** | 110% | full sections only, longer, short run-up, 2× "to the end" | two more | no |
+3. Press **Play** and pick how to practice. Nerfed and Buffed **change the level itself**:
+   | | The level | Game speed | Drills | Clean runs | Slow-mo help |
+   |---|---|---|---|---|---|
+   | **Nerfed** | removes the spikes/saws that kill you most, the ones right next to your path, and every third spike in crowded spots of the hard parts | 80% | smaller pieces | one fewer | yes |
+   | **Original** | unchanged | 100% | normal | 3 | yes |
+   | **Buffed** | adds spikes tight around the path your successful runs take | 110% | full sections, 2× "to the end" | two more | no |
 
-   The level's blocks are never changed, so everything stays possible.
+   It stays possible by construction: Nerfed only *removes* hazards, and Buffed only adds them outside the
+   band your successful runs went through (half an icon + half a spike + a safety gap). Buffed needs a few
+   of your runs through a part first; parts with moving blocks or dual mode aren't buffed.
 4. The coach bar at the top shows the drill, your clean runs, your deaths and the game speed.
    **◀ ▶** switch drills, **Loop** restarts the drill when you reach its end, and **Slow-mo** cycles
    100 / 85 / 70 / 55%. Clean runs only count at full speed. After 8 deaths in a row on one drill the

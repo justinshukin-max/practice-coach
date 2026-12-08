@@ -23,5 +23,12 @@ Tracker trackerAt(ParsedLevel const& level, float x);
 double modeFactor(PlayerState const& st);
 float estimateSpawnY(ParsedLevel const& level, Tracker const& tr, float x);
 bool gameplayIsDynamic(ParsedLevel const& level, float x0, float x1);
+} // namespace pcoach::detail
+
+namespace pcoach {
+std::string addedObjectString(AddedObj const& a, float dx);
+}
+
+namespace pcoach::detail {
 
 } // namespace pcoach::detail

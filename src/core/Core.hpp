@@ -142,6 +142,7 @@ struct Attempt {
     Result result = Abandoned;
     bool practice = false;
     std::vector<std::pair<float, bool>> clicks; // (x, pressed) for player 1
+    std::vector<std::pair<float, float>> path;  // (x, y) every half block - not saved, folded into Profile::envelope
 };
 
 struct Profile {
@@ -151,7 +152,17 @@ struct Profile {
     int fromZeroRuns = 0;
     float bestFromZero = 0; // furthest x reached starting from the beginning (normal mode)
     float levelLength = 0;  // max x of the level, for percentages
+    // Where your icon was in runs that got THROUGH a spot (key = x / 15): lowest and highest y, and how many
+    // runs. A hazard added outside this band can't touch a path you've already proven you can take.
+    struct Band {
+        float lo = 0, hi = 0;
+        int n = 0;
+    };
+    std::map<int, Band> envelope;
+    // What killed you: key = (round(x/15), round(y/15)) of the hazard, value = count
+    std::map<std::pair<int, int>, int> killers;
 
+    void addKiller(float x, float y);
     static constexpr size_t MAX_ATTEMPTS = 120;
     static constexpr size_t MAX_CLICKS = 600;
 
@@ -280,9 +291,26 @@ void applyDifficulty(Difficulty d, AnalyzerConfig& analyzer, PlanConfig& plan);
 PracticePlan planPractice(ParsedLevel const& level, Analysis const& analysis, Profile const* profile,
                           PracticeStats const* stats, PlanConfig const& cfg);
 
+// Nerfed / Buffed change the level itself. Possible by construction:
+//  - Nerfed only REMOVES hazards (the ones that kill you most, ones scraping your path, dense clusters).
+//  - Buffed only ADDS hazards outside the band your successful runs went through (needs your recorded runs).
+struct AddedObj {
+    int id = 8;
+    float x = 0, y = 0;
+    float rotation = 0;
+};
+struct Remix {
+    std::vector<uint8_t> drop; // per raw object
+    std::vector<AddedObj> add;
+    int removed = 0, added = 0, lockedSections = 0;
+    std::string summary;
+};
+Remix remixLevel(ParsedLevel const& level, Analysis const& analysis, Profile const* profile, Difficulty d);
+
 struct GenOptions {
     bool stripExistingStartPos = true;
     bool addLabels = true;
+    Remix const* remix = nullptr;
 };
 
 // A brand-new level made only of drill stations (fills in Drill::newLead/newEnd). Empty if nothing to drill.

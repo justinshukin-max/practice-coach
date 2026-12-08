@@ -27,10 +27,10 @@ bool DifficultyPopup::init(Difficulty current, Callback callback) {
     };
     Choice choices[] = {
         {Difficulty::Nerfed, "Nerfed", "GJ_button_01.png",
-         "80% game speed, smaller pieces, fewer clean runs needed, slow-mo help sooner"},
-        {Difficulty::Original, "Original", "GJ_button_02.png", "the level exactly as it is"},
+         "removes the spikes that kill you most + ones by your path, 80% speed, smaller pieces"},
+        {Difficulty::Original, "Original", "GJ_button_02.png", "the level exactly as it is, normal speed"},
         {Difficulty::Buffed, "Buffed", "GJ_button_06.png",
-         "110% game speed, full sections + run to the end, more clean runs, no help"},
+         "adds spikes tight around your path, 110% speed, full sections, more clean runs"},
     };
     float y = m_size.height - 75;
     for (auto const& c : choices) {
@@ -48,7 +48,7 @@ bool DifficultyPopup::init(Difficulty current, Callback callback) {
         m_mainLayer->addChild(label);
         y -= 55;
     }
-    auto note = CCLabelBMFont::create("The level's blocks never change, so everything stays possible.", "chatFont.fnt");
+    auto note = CCLabelBMFont::create("Nerfed only removes hazards; Buffed only adds them where your runs prove it's possible.", "chatFont.fnt");
     note->setScale(.45f);
     note->setColor({200, 200, 200});
     note->setPosition({cx, 22});

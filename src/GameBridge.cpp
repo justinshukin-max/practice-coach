@@ -249,8 +249,11 @@ BuildResult buildPracticeSet(int sourceID, std::string const& sourceName, GJGame
     if (analysis.sections.empty()) return fail("The coach didn't find any gameplay to practice in this level.");
     auto plan = planPractice(*parsed, analysis, prof, &stats, pc);
 
+    // Nerfed / Buffed change the level itself (only ever removing hazards / adding them away from your path)
+    auto remix = remixLevel(*parsed, analysis, prof, difficulty);
     GenOptions gen;
     gen.addLabels = mod->getSettingValue<bool>("labels");
+    gen.remix = &remix;
     auto drillsStr = buildDrillsLevel(*parsed, plan, gen);
     auto runsStr = buildRunsLevel(*parsed, plan, gen);
 
@@ -292,6 +295,7 @@ BuildResult buildPracticeSet(int sourceID, std::string const& sourceName, GJGame
         r.exactStarts += d.entry.exact ? 1 : 0;
     }
     r.summary = plan.summary;
+    if (!remix.summary.empty()) r.summary += "\n" + remix.summary;
     return r;
 }
 

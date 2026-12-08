@@ -21,6 +21,7 @@ add_library(${PROJECT_NAME} SHARED
     src/core/Profile.cpp
     src/core/Analyze.cpp
     src/core/Plan.cpp
+    src/core/Remix.cpp
 )
 
 if (NOT DEFINED ENV{GEODE_SDK})

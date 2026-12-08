@@ -7,9 +7,10 @@ Paste a **level ID** and the coach builds you a **practice set** in My Levels:
 - **Runs** — the real level with a start position at every hard part, plus "hardest part to the end" and
   full runs.
 
-Press **Play** and choose **Original**, **Nerfed** (80% speed, smaller pieces, more help) or **Buffed**
-(110% speed, longer sections, more clean runs). The level's blocks never change, so everything stays
-possible.
+Press **Play** and choose **Original**, **Nerfed** or **Buffed**, which change the level itself. Nerfed
+removes the spikes that kill you most and ones crowding your path, at 80% speed. Buffed adds spikes tight
+around the path your successful runs take, at 110% speed. Nerfed only ever removes hazards and Buffed only
+adds them where your runs prove it stays possible.
 
 While you play, the coach learns **how you play**: where you die, how far you get, your position and your
 clicks. It tells you things like "when you die here you click ~30 ms late". It loops drills, counts clean

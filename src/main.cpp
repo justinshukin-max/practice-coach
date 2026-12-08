@@ -101,34 +101,49 @@ class $modify(CoachLevelInfoLayer, LevelInfoLayer) {
 
 // ------------------------------------------------------------------ Play: Original / Nerfed / Buffed?
 
-class $modify(CoachEditLevelLayer, EditLevelLayer) {
-    struct Fields {
-        bool confirmed = false;
-    };
+// Starts a level the way GD's own Play button does. The coach starts it itself instead of pressing Play
+// again, because other mods (e.g. Eclipse Menu) also hook the Play button and can swallow a second press.
+static void launchLevel(GJGameLevel* level) {
+    if (!level) return;
+    log::info("Practice Coach: starting \"{}\"", std::string(level->m_levelName));
+    if (auto fmod = FMODAudioEngine::sharedEngine()) {
+        fmod->stopAllMusic(true);
+        fmod->stopAllEffects();
+        fmod->playEffect("playSound_01.ogg");
+    }
+    LocalLevelManager::sharedState()->save(false);
+    GameManager::sharedState()->m_sceneEnum = 3; // back from the level goes to its page
+    CCDirector::sharedDirector()->replaceScene(CCTransitionFade::create(.5f, PlayLayer::scene(level, false)));
+}
 
+class $modify(CoachEditLevelLayer, EditLevelLayer) {
     void onPlay(CCObject* sender) {
         int id = coachSourceID(m_level);
-        if (id <= 0 || m_fields->confirmed || !Mod::get()->getSettingValue<bool>("ask-difficulty")) {
-            m_fields->confirmed = false;
+        if (id <= 0 || !Mod::get()->getSettingValue<bool>("ask-difficulty")) {
             EditLevelLayer::onPlay(sender);
             return;
         }
-        Ref<EditLevelLayer> self = this;
-        Ref<CCObject> btn = sender;
-        auto popup = DifficultyPopup::create(bridge::loadDifficulty(id), [self, btn, id](Difficulty d) {
-            auto layer = static_cast<CoachEditLevelLayer*>(self.data());
+        log::info("Practice Coach: asking difficulty for level {}", id);
+        Ref<GJGameLevel> level = m_level;
+        auto popup = DifficultyPopup::create(bridge::loadDifficulty(id), [level, id](Difficulty d) {
+            log::info("Practice Coach: picked {}", difficultyName(d));
             auto session = bridge::loadSession(id, CoachSession::Role::Runs);
             bool changed = !session || session->difficulty != d;
             bridge::saveDifficulty(id, d);
             if (changed && bridge::hasOriginal(id)) {
-                // the plan depends on the difficulty (piece sizes, goals, runs): redesign before you play
+                // Nerfed / Buffed change the level itself: rebuild it before you play
                 auto res = bridge::buildPracticeSet(id, session ? session->sourceName : std::to_string(id), nullptr, d);
-                if (!res.ok) Notification::create(res.message, NotificationIcon::Warning)->show();
+                if (res.ok) Notification::create(res.summary, NotificationIcon::Info, 4.f)->show();
+                else {
+                    log::warn("Practice Coach: rebuild failed: {}", res.message);
+                    Notification::create(res.message, NotificationIcon::Warning)->show();
+                }
             }
-            layer->m_fields->confirmed = true;
-            layer->onPlay(btn);
+            // next frame, once the popup is gone
+            Loader::get()->queueInMainThread([level] { launchLevel(level); });
         });
         if (popup) popup->show();
+        else EditLevelLayer::onPlay(sender);
     }
 };
 
@@ -477,7 +492,9 @@ class $modify(CoachPlayLayer, PlayLayer) {
 
         if (f->record && (x - f->lastSampleX >= 15.f || x < f->lastSampleX)) {
             f->lastSampleX = x;
-            f->profile.rec.addSample(x, m_player1->getPositionY(), bridge::stateOf(this, m_player1));
+            float y = m_player1->getPositionY();
+            f->profile.rec.addSample(x, y, bridge::stateOf(this, m_player1));
+            if (f->attemptActive && f->attempt.path.size() < 20000) f->attempt.path.emplace_back(x, y);
         }
 
         if (coachActive() && f->loop && !f->pending) {
@@ -511,7 +528,11 @@ class $modify(CoachPlayLayer, PlayLayer) {
 
         auto f = m_fields.self();
         float x = player->getPositionX();
-        if (f->record) f->profile.rec.addDeath(x);
+        if (f->record) {
+            f->profile.rec.addDeath(x);
+            // what killed you (Nerfed removes the ones that get you most)
+            if (object) f->profile.addKiller(object->getPositionX(), object->getPositionY());
+        }
         this->endAttempt(Attempt::Died);
 
         if (coachActive()) {

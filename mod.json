@@ -8,7 +8,7 @@
 	},
 	"id": "local.practice-coach",
 	"name": "Practice Coach",
-	"version": "v2.0.0",
+	"version": "v2.1.0",
 	"developer": "You",
 	"description": "Paste a level ID: the coach builds a new drill level + a runs level from the hard parts, learns how you play and redesigns your practice.",
 	"dependencies": {

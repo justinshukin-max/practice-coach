@@ -83,6 +83,8 @@ static Profile makeProfile(ParsedLevel const& lvl) {
         bool die = i % 3 != 0;
         a.clicks = {{1000, true}, {1010, false}, {die ? 3975.f : 3950.f, true}, {die ? 3985.f : 3960.f, false}};
         if (!die) a.clicks.push_back({5880, true}); // runs that get through click at the second spot too
+        for (float x = 0; x <= (die ? 4000.f : 9400.f); x += 15)
+            a.path.emplace_back(x, x > 1600 && x < 3300 ? 225.f + (i % 3) * 10.f : 111.f);
         if (die) {
             a.result = Attempt::Died;
             a.endX = 4000;
@@ -154,6 +156,17 @@ int main() {
     }
     CHECK(late);
     CHECK(missed);
+
+    // what killed you: the spike at (3600,105), three times
+    for (int k = 0; k < 3; ++k) prof2.addKiller(3600, 105);
+    CHECK(!prof2.envelope.empty());
+    {
+        auto p3 = Profile::deserialize(prof2.serialize());
+        CHECK(p3.envelope.size() == prof2.envelope.size());
+        CHECK(p3.killers == prof2.killers);
+        auto it = p3.envelope.find(2000 / 15);
+        CHECK(it != p3.envelope.end() && std::abs(it->second.lo - 225) < 0.1 && std::abs(it->second.hi - 245) < 0.1);
+    }
 
     std::printf("[plan, no profile]\n");
     PlanConfig pcfg;
@@ -281,6 +294,74 @@ int main() {
         CHECK(difficultyTimeScale(Difficulty::Nerfed) < 1 && difficultyTimeScale(Difficulty::Buffed) > 1);
         std::printf("  original: %zu drills, buffed: %zu drills, nerfed: %zu drills (%d pieces)\n", plan.drills.size(),
                     planB.drills.size(), planN.drills.size(), microN);
+    }
+
+    std::printf("[nerfed / buffed level]\n");
+    {
+        auto anR = analyze(*lvl, acfg, &prof2, nullptr);
+        auto orig = remixLevel(*lvl, anR, &prof2, Difficulty::Original);
+        CHECK(orig.removed == 0 && orig.added == 0);
+
+        auto nerf = remixLevel(*lvl, anR, &prof2, Difficulty::Nerfed);
+        std::printf("  %s\n", nerf.summary.c_str());
+        CHECK(nerf.removed > 0);
+        CHECK(nerf.added == 0);
+        int dropped = 0;
+        bool onlyHazards = true, killerGone = false;
+        for (size_t i = 0; i < lvl->raw.size(); ++i) {
+            if (!nerf.drop[i]) continue;
+            dropped++;
+            onlyHazards &= lvl->raw[i].kind == Kind::Hazard; // never a block, orb, pad or portal
+            if (std::abs(lvl->raw[i].x - 3600) < 1 && std::abs(lvl->raw[i].y - 105) < 1) killerGone = true;
+        }
+        CHECK(dropped == nerf.removed);
+        CHECK(onlyHazards);
+        CHECK(killerGone);
+
+        auto buff = remixLevel(*lvl, anR, &prof2, Difficulty::Buffed);
+        std::printf("  %s\n", buff.summary.c_str());
+        CHECK(buff.added > 0);
+        CHECK(buff.removed == 0);
+        // every added spike stays out of the band your successful runs went through, and doesn't overlap gameplay
+        for (auto const& a : buff.add) {
+            for (int k = (int)(a.x / 15) - 3; k <= (int)(a.x / 15) + 3; ++k) {
+                auto it = prof2.envelope.find(k);
+                CHECK(it != prof2.envelope.end());
+                if (it == prof2.envelope.end()) continue;
+                CHECK(a.y >= it->second.hi + 44 || a.y <= it->second.lo - 44);
+            }
+            for (auto const& o : lvl->objects) CHECK(!(std::abs(o.x - a.x) < 40 && std::abs(o.y - a.y) < 40));
+            CHECK(a.y >= 105);
+        }
+        // the generated levels carry the changes
+        PlanConfig pc;
+        auto planR = planPractice(*lvl, anR, &prof2, nullptr, pc);
+        GenOptions gn;
+        gn.remix = &nerf;
+        auto runsN = parseLevel(buildRunsLevel(*lvl, planR, gn), classifyOffline, &err);
+        GenOptions gb;
+        gb.remix = &buff;
+        auto runsB = parseLevel(buildRunsLevel(*lvl, planR, gb), classifyOffline, &err);
+        auto runsO = parseLevel(buildRunsLevel(*lvl, planR, GenOptions{}), classifyOffline, &err);
+        CHECK(runsN && runsB && runsO);
+        if (runsN && runsB && runsO) {
+            auto hazards = [](ParsedLevel const& l) {
+                int n = 0;
+                for (auto& o : l.objects) n += o.kind == Kind::Hazard;
+                return n;
+            };
+            std::printf("  hazards in the level: nerfed %d, original %d, buffed %d\n", hazards(*runsN), hazards(*runsO), hazards(*runsB));
+            CHECK(hazards(*runsN) == hazards(*runsO) - nerf.removed);
+            CHECK(hazards(*runsB) == hazards(*runsO) + buff.added);
+        }
+        auto drillsB = parseLevel(buildDrillsLevel(*lvl, planR, gb), classifyOffline, &err);
+        auto drillsO = parseLevel(buildDrillsLevel(*lvl, planR, GenOptions{}), classifyOffline, &err);
+        CHECK(drillsB && drillsO && drillsB->objects.size() > drillsO->objects.size());
+        // no profile: nerf still thins crowded spots, buff explains it needs your runs
+        auto nerf0 = remixLevel(*lvl, an, nullptr, Difficulty::Nerfed);
+        auto buff0 = remixLevel(*lvl, an, nullptr, Difficulty::Buffed);
+        CHECK(nerf0.removed > 0);
+        CHECK(buff0.added == 0 && !buff0.summary.empty());
     }
 
     std::printf("[session]\n");

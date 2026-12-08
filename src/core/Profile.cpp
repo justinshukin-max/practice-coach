@@ -102,8 +102,27 @@ Recording Recording::deserialize(std::string_view s) {
 
 // ---------------------------------------------------------------- attempts / profile
 
+void Profile::addKiller(float x, float y) {
+    killers[{static_cast<int>(std::lround(x / 15.f)), static_cast<int>(std::lround(y / 15.f))}]++;
+}
+
 void Profile::addAttempt(Attempt a) {
     if (a.result == Attempt::Abandoned) return;
+    // the part of this run that clearly got through (not the last moments before a death)
+    float safeUntil = a.result == Attempt::Completed ? 1e9f : a.endX - 120.f;
+    for (auto const& [x, y] : a.path) {
+        if (x > safeUntil) break;
+        auto& b = envelope[static_cast<int>(x / 15.f)];
+        if (b.n == 0) {
+            b.lo = b.hi = y;
+        } else {
+            b.lo = std::min(b.lo, y);
+            b.hi = std::max(b.hi, y);
+        }
+        b.n++;
+    }
+    a.path.clear();
+    a.path.shrink_to_fit();
     totalAttempts++;
     if (a.clicks.size() > MAX_CLICKS) a.clicks.resize(MAX_CLICKS);
     bool fromZero = !a.practice && a.startX < 60.f;
@@ -117,9 +136,14 @@ void Profile::addAttempt(Attempt a) {
 }
 
 std::string Profile::serialize() const {
-    std::string s = "P1\n";
+    std::string s = "P2\n";
     s += std::to_string(totalAttempts) + " " + std::to_string(fromZeroRuns) + " " + fmtNum(bestFromZero) + " " + fmtNum(levelLength) + "\n";
     s += rec.serialize() + "\n";
+    s += "E";
+    for (auto const& [k, b] : envelope) s += " " + std::to_string(k) + ":" + fmtNum(b.lo) + ":" + fmtNum(b.hi) + ":" + std::to_string(b.n);
+    s += "\nK";
+    for (auto const& [k, c] : killers) s += " " + std::to_string(k.first) + ":" + std::to_string(k.second) + ":" + std::to_string(c);
+    s += "\n";
     for (auto const& a : attempts) {
         s += "A " + fmtNum(a.startX) + " " + fmtNum(a.endX) + " " + std::to_string((int)a.result) + " " + (a.practice ? "1" : "0") + " ";
         bool first = true;
@@ -138,7 +162,7 @@ std::string Profile::serialize() const {
 Profile Profile::deserialize(std::string_view s) {
     Profile p;
     auto lines = split(s, '\n');
-    if (lines.size() < 3 || lines[0] != "P1") return p;
+    if (lines.size() < 3 || (lines[0] != "P1" && lines[0] != "P2")) return p;
     auto head = split(lines[1], ' ');
     if (head.size() == 4) {
         parseInt(head[0], p.totalAttempts);
@@ -148,6 +172,24 @@ Profile Profile::deserialize(std::string_view s) {
     }
     p.rec = Recording::deserialize(lines[2]);
     for (size_t i = 3; i < lines.size(); ++i) {
+        if (!lines[i].empty() && lines[i][0] == 'E') {
+            for (auto item : split(lines[i], ' ')) {
+                auto f = split(item, ':');
+                int k = 0;
+                Band b;
+                if (f.size() == 4 && parseInt(f[0], k) && parseFloat(f[1], b.lo) && parseFloat(f[2], b.hi) && parseInt(f[3], b.n))
+                    p.envelope[k] = b;
+            }
+            continue;
+        }
+        if (!lines[i].empty() && lines[i][0] == 'K') {
+            for (auto item : split(lines[i], ' ')) {
+                auto f = split(item, ':');
+                int kx = 0, ky = 0, c = 0;
+                if (f.size() == 3 && parseInt(f[0], kx) && parseInt(f[1], ky) && parseInt(f[2], c)) p.killers[{kx, ky}] = c;
+            }
+            continue;
+        }
         auto f = split(lines[i], ' ');
         if (f.size() != 6 || f[0] != "A") continue;
         Attempt a;

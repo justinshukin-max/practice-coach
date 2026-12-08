@@ -318,8 +318,16 @@ std::string buildDrillsLevel(ParsedLevel const& level, PracticePlan& plan, GenOp
             auto const& r = level.raw[*it];
             if (r.x > x1) break;
             if (r.id == 0 || !isCopyable(r.kind)) continue;
+            if (opt.remix && opt.remix->drop[*it]) continue;
             out += relocate(level.rawObjects[*it], r.x, dx);
             out += ';';
+        }
+        if (opt.remix) {
+            for (auto const& a : opt.remix->add) {
+                if (a.x < x0 || a.x > x1) continue;
+                out += addedObjectString(a, dx);
+                out += ';';
+            }
         }
         d.newLead = cursor;
         d.newEnd = d.srcEnd + dx;
@@ -341,8 +349,15 @@ std::string buildRunsLevel(ParsedLevel const& level, PracticePlan& plan, GenOpti
     out += ';';
     for (size_t i = 0; i < level.rawObjects.size(); ++i) {
         if (opt.stripExistingStartPos && level.rawIds[i] == 31) continue;
+        if (opt.remix && opt.remix->drop[i]) continue;
         out += level.rawObjects[i];
         out += ';';
+    }
+    if (opt.remix) {
+        for (auto const& a : opt.remix->add) {
+            out += addedObjectString(a, 0);
+            out += ';';
+        }
     }
     int number = 0;
     for (auto& d : plan.runs) {
