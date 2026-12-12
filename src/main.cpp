@@ -30,7 +30,7 @@ struct Pos {
     double yVel;
 };
 
-static std::filesystem::path macroPath(int id) { return Mod::get()->getSaveDir() / fmt::format("{}.json", id); }
+static auto macroPath(int id) { return Mod::get()->getSaveDir().join(fmt::format("{}.json", id)); }
 
 class $modify(SolverPlayLayer, PlayLayer) {
     struct Fields {
@@ -61,8 +61,7 @@ class $modify(SolverPlayLayer, PlayLayer) {
         if (f->mode == Mode::None) return;
 
         // start pos 0: ignore every start position in the level
-        m_currentCheckpoint = nullptr;
-        this->setStartPosObject(nullptr);
+        m_startPosObject = nullptr;
 
         if (f->mode == Mode::Solve) {
             f->block = static_cast<int>(Mod::get()->getSettingValue<int64_t>("block-ticks"));
@@ -254,6 +253,15 @@ class $modify(SolverPlayLayer, PlayLayer) {
 };
 
 class $modify(SolverBaseLayer, GJBaseGameLayer) {
+    // start pos 0: while a solve/macro is opening or running, no start position wins
+    StartPosObject* findStartPosWinnerInArray(CCArray* objs) {
+        auto pl = PlayLayer::get();
+        bool ours = g_pending != Mode::None ||
+                    (pl && static_cast<GJBaseGameLayer*>(pl) == this && static_cast<SolverPlayLayer*>(pl)->solverActive());
+        if (ours) return nullptr;
+        return GJBaseGameLayer::findStartPosWinnerInArray(objs);
+    }
+
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         auto pl = PlayLayer::get();
         if (pl && static_cast<GJBaseGameLayer*>(pl) == this) {
@@ -296,7 +304,7 @@ class $modify(SolverLevelInfoLayer, LevelInfoLayer) {
         this->onPlay(s);
     }
     void onMacro(CCObject* s) {
-        if (!std::filesystem::exists(macroPath(m_level->m_levelID.value()))) {
+        if (!utils::file::readString(macroPath(m_level->m_levelID.value()))) {
             Notification::create("Solve this level first", NotificationIcon::Error)->show();
             return;
         }
