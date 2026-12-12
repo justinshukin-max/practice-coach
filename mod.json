@@ -1,0 +1,14 @@
+{
+	"geode": "6.1.0",
+	"gd": { "win": "2.2091", "android": "2.2091", "mac": "2.2091", "ios": "2.2091" },
+	"id": "local.auto-solver",
+	"name": "Auto Solver",
+	"version": "v1.0.0",
+	"developer": "You",
+	"description": "Solves a level by itself in practice mode (from the real start, start positions off) and saves a macro you can play back.",
+	"settings": {
+		"block-ticks": { "type": "int", "name": "Input precision (ticks)", "description": "Smallest click/hold step the solver tries, in 240 TPS ticks. Lower = finer timing but slower search.", "default": 4, "min": 1, "max": 12 },
+		"solve-speed": { "type": "float", "name": "Solve speed", "description": "How fast the game runs while solving.", "default": 3.0, "min": 1.0, "max": 8.0 },
+		"correct-position": { "type": "bool", "name": "Position correction on playback", "description": "Snap the icon to the solved path at every click so the macro can't drift.", "default": true }
+	}
+}

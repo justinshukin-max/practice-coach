@@ -1,0 +1,70 @@
+# Builds Auto Solver for every platform on GitHub's servers.
+# Push this folder to a GitHub repo, open the "Actions" tab, wait for the run to finish,
+# then download "Build Output" - it contains the .geode file to install.
+name: Build Geode Mod
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "**"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+        - name: Windows
+          os: windows-latest
+
+        - name: macOS
+          os: macos-latest
+
+        - name: iOS
+          os: macos-latest
+          target: iOS
+
+        - name: Android32
+          os: ubuntu-latest
+          target: Android32
+
+        - name: Android64
+          os: ubuntu-latest
+          target: Android64
+
+    name: ${{ matrix.config.name }}
+    runs-on: ${{ matrix.config.os }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the mod
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          combine: true
+          target: ${{ matrix.config.target }}
+
+  package:
+    name: Package builds
+    runs-on: ubuntu-latest
+    needs: ['build']
+
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@main
+        id: build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Build Output
+          path: ${{ steps.build.outputs.build-output }}
+
+      - name: Publish .geode to the build branch
+        run: |
+          mkdir pub && cp "${{ steps.build.outputs.build-output }}"/*.geode pub/
+          cd pub && git init -q -b build-autosolver && git add . \
+            && git -c user.name=ci -c user.email=ci@local commit -qm build \
+            && git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" build-autosolver
