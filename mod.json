@@ -3,7 +3,7 @@
 	"gd": { "win": "2.2091", "android": "2.2091", "mac": "2.2091", "ios": "2.2091" },
 	"id": "local.auto-solver",
 	"name": "Auto Solver",
-	"version": "v1.0.0",
+	"version": "v1.0.1",
 	"developer": "You",
 	"description": "Solves a level by itself in practice mode (from the real start, start positions off) and saves a macro you can play back.",
 	"settings": {

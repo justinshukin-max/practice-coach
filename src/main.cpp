@@ -59,7 +59,20 @@ class $modify(SolverPlayLayer, PlayLayer) {
         f->mode = g_pending;
         g_pending = Mode::None;
         if (f->mode == Mode::None) return;
+        // Don't reset/toggle practice here: renderer mods (Bismuth) build their renderer inside the level's
+        // first reset during setup, and a second reset in this window makes them destroy it -> crash.
+        // Start one frame later, once setup is fully done.
+        f->busy = true;
+        Ref<PlayLayer> self = this;
+        Loader::get()->queueInMainThread([self] {
+            if (PlayLayer::get() != self.data()) return;
+            static_cast<SolverPlayLayer*>(self.data())->startSolver();
+        });
+    }
 
+    void startSolver() {
+        auto f = m_fields.self();
+        f->busy = false;
         // start pos 0: ignore every start position in the level
         m_startPosObject = nullptr;
 
